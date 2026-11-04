@@ -86,9 +86,10 @@ library is loaded and whose requirements the types of the grid and the execution
 axis spacing, topology, node layout, and whether the solver's state can live where the backend runs. A
 grid holding a mask array counts as masked.
 
-**Build axes from ranges.** FlowGeometries proves uniformity from the axis *type*, so a
-`collect`ed range is a `Vector`, carries no such proof, and quietly costs every transform fast
-path.
+**Build axes from ranges, and a periodic one as a `FG.Axes.PeriodicUniformAxis`.** FlowGeometries
+proves uniformity from the axis *type*: a bounded direction is uniform on a range, a periodic one on a
+`PeriodicUniformAxis` (`n` equal cells around its period). A `collect`ed range is a `Vector`, carries no
+such proof, and quietly costs every transform fast path.
 
 ## Quick Start
 
@@ -103,7 +104,7 @@ grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry{Float64}(), xs, xs)
 # Physical-space decomposition (mask- and boundary-aware; a transform where one applies)
 result = HD.helmholtz_decompose(u, v, grid)
 
-# Or, on a periodic grid (`topology = (true, true)`), the fully spectral path
+# Or, on a periodic grid (each axis `FG.Axes.PeriodicUniformAxis(x0, L, n)`), the fully spectral path
 result = HD.helmholtz_decompose_spectral(u, v, grid)
 
 # Velocity-like fields use a component-last layout (dims..., N):
@@ -119,7 +120,8 @@ result.residual_fraction    # the share of u the staggered representation does n
 Under `Neumann` (the default) the split is the natural Helmholtz–Hodge decomposition: the
 divergent part carries the normal velocity through every bounded edge (`∂χ/∂n = u·n̂`), and the
 rotational and harmonic parts carry none. Every route returns a `HelmholtzResult`; a solve or fit
-that stops short of its tolerance is returned with `converged == false` in `χ_solve`/`rot_solve`.
+that stops short of its tolerance is returned with `converged == false` in `χ_solve`/`rot_solve`, and an
+exact transform's solve reports `nothing` there.
 
 ### N-dimensional, devices, and batch
 
@@ -146,9 +148,10 @@ batch = HD.helmholtz_decompose_batch(plan, fields; execution = CB.ThreadedBacken
 
 `AutoBackend()`, the default, threads a loop when it gives each of Julia's threads at least 16384 of
 its indices and runs it serially otherwise, so the coarse levels of a multigrid cycle stay on one
-thread; it does not read the array type, so a device array needs its `GPUBackend` named. On a device
-`AutoSolver` takes the FFT solvers where the package owning the device's arrays declares an FFT library
-for them (CUDA's CUFFT for a `CuArray`) and multigrid-preconditioned conjugate gradients otherwise. NUFSHT runs on the device it is given, as
+thread; it does not read the array type, so a device array needs its `GPUBackend` named. On a device,
+with KernelAbstractions and AbstractFFTs loaded, `AutoSolver` takes the FFT solvers, which transform
+through the AbstractFFTs implementation of the device's array package (CUDA's CUFFT for a `CuArray`); a
+device whose arrays have none names `CGSolver()`. NUFSHT runs on the device it is given, as
 `helmholtz_decompose_spectral`'s route on any covering sphere and as a named preconditioner, where a
 NUFFT library takes the device's arrays; FastSphericalHarmonics, FFTW's real-to-real transforms and the
 scattered fit hold host state and run on host backends. The device path is checked
@@ -201,7 +204,8 @@ and the pixelizations (`HEALPixGrid`, `RingGrid`, `CubedSphereGrid`, `Icosahedra
 ```julia
 using NUFSHT: NUFSHT
 sph  = FG.Geometry.SphericalGeometry(1.0)
-grid = FG.Grids.StructuredGrid(sph, lons, lats; topology = (true, false), period = (2π, 0.0))
+lons = FG.Axes.PeriodicUniformAxis(0.0, 2π, nlon)   # nlon equal steps around the circle
+grid = FG.Grids.StructuredGrid(sph, lons, lats)
 res  = HD.helmholtz_decompose_spectral(U, grid)   # U is (nlon, nlat, 2) = (u_east, u_north)
 ```
 

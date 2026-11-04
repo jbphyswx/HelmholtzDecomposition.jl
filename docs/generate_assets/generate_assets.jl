@@ -48,9 +48,8 @@ function mag_panel!(fig, pos, data, xs, ys, title; colorrange = nothing)
 end
 
 function cartgrid(N, L)
-    axis = FG.Axes.UniformAxis(0.0, L / N, N)
-    return FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry{Float64}(), axis, axis;
-                                   topology = (true, true), period = (L, L))
+    axis = FG.Axes.PeriodicUniformAxis(0.0, L, N)
+    return FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry{Float64}(), axis, axis)
 end
 
 decompose(u, v, grid) = HD.helmholtz_decompose(cat(u, v; dims = 3), grid)
@@ -100,7 +99,7 @@ function figure_point_source()
         decompose(u, v, grid), grid, "point_source_decomposition.png")
 end
 
-# ─── NEW: harmonic component on a multiply-connected domain (annulus) ─────
+# ─── Harmonic component on a multiply-connected domain (annulus) ──────────
 
 function figure_harmonic_annulus()
     n = 81
@@ -131,13 +130,12 @@ function figure_harmonic_annulus()
     println("Saved: $out")
 end
 
-# ─── NEW: 3-D decomposition (z mid-slice of an ABC/Beltrami flow) ──────────
+# ─── 3-D decomposition (z mid-slice of an ABC/Beltrami flow) ──────────────
 
 function figure_3d_abc()
-    n = 48; L = 2π; h = L / n
-    ax = FG.Axes.UniformAxis(0.0, h, n)
-    grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry{Float64}(), ax, ax, ax;
-                                   topology = (true, true, true), period = (L, L, L))
+    n = 48; L = 2π
+    ax = FG.Axes.PeriodicUniformAxis(0.0, L, n)
+    grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry{Float64}(), ax, ax, ax)
     U = zeros(n, n, n, 3)
     for k in 1:n, j in 1:n, i in 1:n
         x, y, z = ax[i], ax[j], ax[k]
@@ -158,13 +156,12 @@ function figure_3d_abc()
     println("Saved: $out")
 end
 
-# ─── NEW: 3-D MIXED field (rotational ABC + divergent gradient) ───────────
+# ─── 3-D mixed field (rotational ABC + divergent gradient) ────────────────
 
 function figure_3d_mixed()
-    n = 48; L = 2π; h = L / n
-    ax = FG.Axes.UniformAxis(0.0, h, n)
-    grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry{Float64}(), ax, ax, ax;
-                                   topology = (true, true, true), period = (L, L, L))
+    n = 48; L = 2π
+    ax = FG.Axes.PeriodicUniformAxis(0.0, L, n)
+    grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry{Float64}(), ax, ax, ax)
     U = zeros(n, n, n, 3)
     for k in 1:n, j in 1:n, i in 1:n
         x, y, z = ax[i], ax[j], ax[k]
@@ -186,16 +183,15 @@ function figure_3d_mixed()
     println("Saved: $out")
 end
 
-# ─── NEW: spherical decomposition (mixed Kelvin–Ekman flow, NUFSHT solver) ─
+# ─── Spherical decomposition (mixed Kelvin–Ekman flow, NUFSHT solver) ─────
 
 function figure_spherical()
     Nlon, Nlat = 96, 48
-    # A COVERING node set. The previous ±1.3 rad band is a regional patch, and a spherical-harmonic
-    # transform does not determine the solution on one — analysis integrates over all of S².
-    lons = FG.Axes.UniformAxis(0.0, 2π / Nlon, Nlon)
+    # A covering node set: the spherical-harmonic analysis integrates over all of S², so a regional
+    # patch does not determine the solution.
+    lons = FG.Axes.PeriodicUniformAxis(0.0, 2π, Nlon)
     lats = FG.Axes.UniformAxis(-π / 2 + π / (2Nlat), π / Nlat, Nlat)
-    grid = FG.Grids.StructuredGrid(FG.Geometry.SphericalGeometry(1.0), lons, lats;
-                                   topology = (true, false), period = (2π, nothing))
+    grid = FG.Grids.StructuredGrid(FG.Geometry.SphericalGeometry(1.0), lons, lats)
     u, v, = ReferenceFlows.kelvin_ekman_flow(grid)
     nusht = HD.SphericalNUSHTSolver(; lmax = Nlat - 1, tol = 1e-8)
     res = HD.helmholtz_decompose(cat(u, v; dims = 3), grid; solver = nusht)

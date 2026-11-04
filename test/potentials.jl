@@ -40,7 +40,7 @@ Test.@testset "potentials-only path" begin
             Test.@test pot.χ == full.χ
             Test.@test pot.divergence == full.divergence
             Test.@test all(p == f for (p, f) in zip(pot.rotation_potential, full.rotation_potential))
-            Test.@test pot.χ_solve.iterations == full.χ_solve.iterations
+            Test.@test pot.χ_solve == full.χ_solve
 
             # `u_rot`, `u_div` and `u_harm` are `(dims..., N)` each; none of them is allocated.
             Test.@test Base.summarysize(full) - Base.summarysize(pot) >=

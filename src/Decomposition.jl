@@ -213,14 +213,14 @@ the periodic FFT, the scattered NUFFT fit and the spherical spectral transforms.
 - `residual_fraction`: `‖u − u_rot − u_div − u_harm‖/‖u‖` over the cells or nodes, the part of `u`
   the decomposition's representation does not carry: the collocated↔staggered round trip on the
   staggered path, the fit residual on a scattered or spherical fit, zero on the periodic FFT.
-- `χ_solve`, `rot_solve`: convergence of the potential solves. On a scattered or spherical fit
-  every entry reports the least converged of the fits the parts come from; on the periodic FFT
-  they are exact.
+- `χ_solve`, `rot_solve`: the `FlowTransformBindings.SolverResult` of each potential solve that iterates
+  or fits, `nothing` for one by an exact transform. On a scattered or spherical fit every entry reports
+  the least converged of the fits the parts come from.
 
 The array fields are `const`; the diagnostics are written in place by `helmholtz_decompose!`.
 """
 mutable struct HelmholtzResult{N,P,T<:AbstractFloat,AV<:AbstractArray{T},AS<:AbstractArray{T},
-                               CV} <: AbstractHelmholtzResult{N,P,T}
+                               CV,S,R} <: AbstractHelmholtzResult{N,P,T}
     const u_rot::AV
     const u_div::AV
     const u_harm::AV
@@ -229,8 +229,8 @@ mutable struct HelmholtzResult{N,P,T<:AbstractFloat,AV<:AbstractArray{T},AS<:Abs
     const divergence::AS
     harmonic_fraction::T
     residual_fraction::T
-    χ_solve::SolverResult{T}
-    rot_solve::NTuple{P,SolverResult{T}}
+    χ_solve::S
+    rot_solve::R
 end
 
 """
@@ -247,13 +247,13 @@ never interpolates back to cell centres or forms the norms.
 
 Array fields are `const` and the diagnostics are not, as on [`HelmholtzResult`](@ref).
 """
-mutable struct PotentialsResult{N,P,T<:AbstractFloat,AS<:AbstractArray{T,N},CV} <:
+mutable struct PotentialsResult{N,P,T<:AbstractFloat,AS<:AbstractArray{T,N},CV,S,R} <:
                AbstractHelmholtzResult{N,P,T}
     const χ::AS
     const rotation_potential::CV
     const divergence::AS
-    χ_solve::SolverResult{T}
-    rot_solve::NTuple{P,SolverResult{T}}
+    χ_solve::S
+    rot_solve::R
 end
 
 @inline Base.ndims(::AbstractHelmholtzResult{N}) where {N} = N
@@ -267,13 +267,17 @@ velocity arrays [`allocate_result`](@ref) adds.
 function allocate_potentials(plan::HelmholtzPlan{N,P,T}) where {N,P,T}
     dims = size(plan.grid)
     b = plan.execution
-    dummy = SolverResult{T}(false, 0, zero(T))
+    χs, rots = _unsolved_potentials(plan)
     Rpot = FlowGeometries.Operators.allocate_corners(T, plan.grid; execution = b)
     χ = _zeros(b, T, dims)
-    return PotentialsResult{N,P,T,typeof(χ),typeof(Rpot)}(
-        χ, Rpot, _zeros(b, T, dims), dummy, ntuple(_ -> dummy, Val(P)),
+    return PotentialsResult{N,P,T,typeof(χ),typeof(Rpot),typeof(χs),typeof(rots)}(
+        χ, Rpot, _zeros(b, T, dims), χs, rots,
     )
 end
+
+# The outcomes of the primal and the dual solves before the first decomposition.
+_unsolved_potentials(plan::HelmholtzPlan{N,P,T}) where {N,P,T} =
+    (_unsolved(plan.solver, T), map(s -> _unsolved(s, T), plan.dual_solvers))
 
 """
     allocate_result(plan) -> HelmholtzResult
@@ -284,16 +288,16 @@ gives a device-resident result — nothing here hardcodes `Array`.
 function allocate_result(plan::HelmholtzPlan{N,P,T}) where {N,P,T}
     dims = size(plan.grid)
     b = plan.execution
-    dummy = SolverResult{T}(false, 0, zero(T))
+    χs, rots = _unsolved_potentials(plan)
     Rpot = FlowGeometries.Operators.allocate_corners(T, plan.grid; execution = b)
     u_rot = _zeros(b, T, (dims..., N))
     u_div = _zeros(b, T, (dims..., N))
     u_harm = _zeros(b, T, (dims..., N))
     χ = _zeros(b, T, dims)
     div = _zeros(b, T, dims)
-    return HelmholtzResult{N,P,T,typeof(u_rot),typeof(χ),typeof(Rpot)}(
+    return HelmholtzResult{N,P,T,typeof(u_rot),typeof(χ),typeof(Rpot),typeof(χs),typeof(rots)}(
         u_rot, u_div, u_harm, χ, Rpot, div,
-        zero(T), zero(T), dummy, ntuple(_ -> dummy, Val(P)),
+        zero(T), zero(T), χs, rots,
     )
 end
 
@@ -302,10 +306,12 @@ end
 
 `B` decompositions on one grid, stored contiguously: each array field of a [`HelmholtzResult`](@ref)
 gains a trailing batch axis, and `batch[b]` is a result of views onto slice `b`. The scalar
-diagnostics are host vectors, one entry per field, whatever memory the arrays live in.
+diagnostics are host vectors, one entry per field, whatever memory the arrays live in; `χ_solve` is
+`nothing` where the primal solve is an exact transform, and an entry of `rot_solve` holds `nothing` for a
+dual solve that is one.
 """
 struct HelmholtzBatch{N,P,T<:AbstractFloat,AV<:AbstractArray{T},AS<:AbstractArray{T},CV,
-                      HV<:AbstractVector{T},SV<:AbstractVector,RV<:AbstractVector}
+                      HV<:AbstractVector{T},SV,RV<:AbstractVector}
     u_rot::AV                       # (dims..., N, B)
     u_div::AV
     u_harm::AV
@@ -341,26 +347,36 @@ function allocate_batch(plan::HelmholtzPlan{N,P,T}, nfields::Int) where {N,P,T}
     div = _zeros(bk, T, (dims..., nfields))
     Rpot = ntuple(p -> _zeros(bk, T, (FlowGeometries.Grids.corner_dims(plan.grid, pairs[p]...)..., nfields)),
                   Val(P))
-    dummy = SolverResult{T}(false, 0, zero(T))
+    χ0, rot0 = _unsolved_potentials(plan)
     # The diagnostics are scalars written one per field from the host, so they live there.
     frac = zeros(T, nfields)
     resid = zeros(T, nfields)
-    χs = fill(dummy, nfields)
-    rots = fill(ntuple(_ -> dummy, Val(P)), nfields)
+    χs = _batch_outcomes(χ0, nfields)
+    rots = fill(rot0, nfields)
     return HelmholtzBatch{N,P,T,typeof(u_rot),typeof(χ),typeof(Rpot),typeof(frac),typeof(χs),
                           typeof(rots)}(u_rot, u_div, u_harm, χ, Rpot, div, frac, resid, χs, rots)
 end
 
-# A zeroed batch of `nfields` slots, its arrays shaped and typed like `b`'s.
+# One primal outcome per field, `nothing` where the primal solve reports none; read and written per slot.
+_batch_outcomes(::Nothing, n::Int) = nothing
+_batch_outcomes(x, n::Int) = fill(x, n)
+_outcome_at(::Nothing, b::Int) = nothing
+_outcome_at(v::AbstractVector, b::Int) = v[b]
+_set_outcome!(::Nothing, b::Int, x) = nothing
+_set_outcome!(v::AbstractVector, b::Int, x) = (v[b] = x; nothing)
+_outcomes_like(::Nothing, n::Int) = nothing
+_outcomes_like(v::AbstractVector, n::Int) = similar(v, n)
+
+# A zeroed batch of `nfields` slots, its arrays shaped and typed like `b`'s, its outcomes written by the slices
+# copied into it.
 function _batch_like(b::HelmholtzBatch{N,P,T}, nfields::Int) where {N,P,T}
     grow(A) = fill!(similar(A, (Base.front(size(A))..., nfields)), zero(eltype(A)))
     u_rot = grow(b.u_rot)
     χ = grow(b.χ)
     Rpot = map(grow, b.rotation_potential)
-    dummy = SolverResult{T}(false, 0, zero(T))
     frac = zeros(T, nfields)
-    χs = fill(dummy, nfields)
-    rots = fill(ntuple(_ -> dummy, Val(P)), nfields)
+    χs = _outcomes_like(b.χ_solve, nfields)
+    rots = similar(b.rot_solve, nfields)
     return HelmholtzBatch{N,P,T,typeof(u_rot),typeof(χ),typeof(Rpot),typeof(frac),typeof(χs),typeof(rots)}(
         u_rot, grow(b.u_div), grow(b.u_harm), χ, Rpot, grow(b.divergence), frac, zeros(T, nfields), χs, rots)
 end
@@ -374,11 +390,11 @@ function Base.getindex(batch::HelmholtzBatch{N,P,T}, b::Int) where {N,P,T}
     u_rot = _slice(batch.u_rot, b)
     χ = _slice(batch.χ, b)
     Rpot = ntuple(p -> _slice(batch.rotation_potential[p], b), Val(P))
-    return HelmholtzResult{N,P,T,typeof(u_rot),typeof(χ),typeof(Rpot)}(
+    χs, rots = _outcome_at(batch.χ_solve, b), batch.rot_solve[b]
+    return HelmholtzResult{N,P,T,typeof(u_rot),typeof(χ),typeof(Rpot),typeof(χs),typeof(rots)}(
         u_rot, _slice(batch.u_div, b), _slice(batch.u_harm, b), χ, Rpot,
         _slice(batch.divergence, b),
-        batch.harmonic_fraction[b], batch.residual_fraction[b], batch.χ_solve[b],
-        batch.rot_solve[b],
+        batch.harmonic_fraction[b], batch.residual_fraction[b], χs, rots,
     )
 end
 
@@ -399,7 +415,7 @@ function copy_slice!(dest::HelmholtzBatch{N,P}, i::Int, src::HelmholtzBatch{N,P}
     end
     dest.harmonic_fraction[i] = src.harmonic_fraction[j]
     dest.residual_fraction[i] = src.residual_fraction[j]
-    dest.χ_solve[i] = src.χ_solve[j]
+    _set_outcome!(dest.χ_solve, i, _outcome_at(src.χ_solve, j))
     dest.rot_solve[i] = src.rot_solve[j]
     return dest
 end
@@ -408,7 +424,7 @@ end
 @inline function _store_diagnostics!(batch::HelmholtzBatch, b::Int, r::HelmholtzResult)
     batch.harmonic_fraction[b] = r.harmonic_fraction
     batch.residual_fraction[b] = r.residual_fraction
-    batch.χ_solve[b] = r.χ_solve
+    _set_outcome!(batch.χ_solve, b, r.χ_solve)
     batch.rot_solve[b] = r.rot_solve
     return batch
 end
@@ -513,7 +529,7 @@ no flux in the data or in any part.
 
 `plan` fixes the solver and the execution backend; select both with [`plan_helmholtz`](@ref). A
 solve that stops short of its tolerance is returned as it stands, its `converged`, `iterations` and
-`residual` in `result.χ_solve` and `result.rot_solve`.
+`residual` in `result.χ_solve` and `result.rot_solve`; an exact transform's solve reports `nothing` there.
 """
 function helmholtz_decompose!(result::AbstractHelmholtzResult{N,P,T}, u::AbstractArray,
                               plan::HelmholtzPlan{N,P,T}) where {N,P,T}

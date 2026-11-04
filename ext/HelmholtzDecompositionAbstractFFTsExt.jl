@@ -241,7 +241,7 @@ function _solve!(Φ::AbstractArray{T,N}, RHS, st::RealBoundedState, boundary) wh
         _inverse_real!(st.work, st.dirs[d], d, odd)
     end
     copyto!(Φ, st.work)
-    return HD.SolverResult{T}(true, 1, zero(T))
+    return nothing
 end
 
 # Bounded directions first, in real arithmetic; the periodic ones then take a single `rfft`, which
@@ -262,7 +262,7 @@ function _solve!(Φ::AbstractArray{T,N}, RHS, st::MixedTopologyState, boundary) 
         _inverse_real!(st.work, st.dirs[i], d, odd)
     end
     copyto!(Φ, st.work)
-    return HD.SolverResult{T}(true, 1, zero(T))
+    return nothing
 end
 
 function _twiddle(::Type{T}, n::Int, off::Int, nd::Int, d::Int, backend) where {T}
@@ -336,7 +336,7 @@ end
 
 HD.allocate_result(st::PeriodicSpectralState{T},
                    grid::FG.Grids.StructuredGrid{T,<:FG.Geometry.AbstractCartesianGeometry,N}) where {T,N} =
-    HD._spectral_result(st.work, T, size(grid), Val(N), Val(FG.Operators.n_rotation_components(N)))
+    HD._spectral_result(st.work, T, size(grid), Val(N), Val(FG.Operators.n_rotation_components(N)), nothing)
 
 function HD._decompose_spectral!(
     ::HD.CartesianSpectralSolver,

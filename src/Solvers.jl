@@ -13,14 +13,15 @@
 
 Supertype for Poisson solvers. Concrete subtypes implement
 
-    solve_poisson!(Φ, RHS, grid, solver; boundary, kwargs...) -> SolverResult
+    solve_poisson!(Φ, RHS, grid, solver; boundary, kwargs...) -> FlowTransformBindings.SolverResult or nothing
 """
 abstract type AbstractPoissonSolver end
 
 """
-    solve_poisson!(Φ, RHS, grid, solver; boundary, coefficients, state, execution) -> SolverResult
+    solve_poisson!(Φ, RHS, grid, solver; boundary, coefficients, state, execution) -> FlowTransformBindings.SolverResult or nothing
 
-Solve `L Φ = RHS` in place, `L` the operator `coefficients` holds.
+Solve `L Φ = RHS` in place, `L` the operator `coefficients` holds. A solver that iterates or fits returns its
+outcome; an exact transform returns `nothing`.
 
 `coefficients` and `state` are the reusable parts — the Hodge factors of every face, and whatever
 the solver prepared for this `(grid, boundary)` pair. A decomposition solves `P + 1` right-hand
@@ -31,24 +32,20 @@ works on any grid, mask and boundary condition.
 """
 function solve_poisson! end
 
-"""
-    SolverResult{T}
-
-Convergence diagnostics from a solve or fit: whether it met its tolerance, how many iterations it
-took (`1` for a direct or spectral solve), and the final relative residual. A solve stopped short of
-its tolerance returns what it reached with `converged == false`; the caller decides what to do with it.
-"""
-struct SolverResult{T<:AbstractFloat}
-    converged::Bool
-    iterations::Int
-    residual::T
-end
-
 # The least converged of several fits: converged only if all are, the most iterations, the largest
 # residual.
-_worst(a::SolverResult{T}, b::SolverResult{T}) where {T} =
-    SolverResult{T}(a.converged & b.converged, max(a.iterations, b.iterations),
-                    max(a.residual, b.residual))
+_worst(a::FlowTransformBindings.SolverResult{T}, b::FlowTransformBindings.SolverResult{T}) where {T} =
+    FlowTransformBindings.SolverResult{T}(a.converged & b.converged, max(a.iterations, b.iterations),
+                                          max(a.residual, b.residual))
+
+# What a solve by `solver` reports: `FlowTransformBindings.SolverResult{T}` where it iterates or fits, `Nothing`
+# for an exact transform.
+_outcome_type(::AbstractPoissonSolver, ::Type{T}) where {T} = FlowTransformBindings.SolverResult{T}
+
+# The outcome a result holds before its first solve.
+_unsolved(solver::AbstractPoissonSolver, ::Type{T}) where {T} = _unsolved(_outcome_type(solver, T))
+_unsolved(::Type{Nothing}) = nothing
+_unsolved(::Type{FlowTransformBindings.SolverResult{T}}) where {T} = FlowTransformBindings.SolverResult{T}(false, 0, zero(T))
 
 # ---------------------------------------------------------------------------
 # Solver capability
@@ -604,7 +601,7 @@ function _cg_solve!(Φ::AbstractArray{T}, RHS, grid, solver::CGSolver, c, state:
     @. r = -RHS
     FlowGeometries.Operators.project_out_constant!(r, c; execution = lb)
     bnorm = sqrt(_dot_measure(r, r, grid, c; execution = lb))
-    bnorm == 0 && return SolverResult{T}(true, 0, zero(T))
+    bnorm == 0 && return FlowTransformBindings.SolverResult{T}(true, 0, zero(T))
 
     _precondition!(z, r, grid, c, pre, state.mgbuffers; execution = execution)
     rz, z̄, _ = _cg_dots!(r, z, Ap, zero(T), c, lb, Val(false))
@@ -617,14 +614,14 @@ function _cg_solve!(Φ::AbstractArray{T}, RHS, grid, solver::CGSolver, c, state:
         # A zero curvature means `p` lies in the null space, and no step reduces the residual.
         if iszero(pAp)
             FlowGeometries.Operators.project_out_constant!(Φ, c; execution = lb)
-            return SolverResult{T}(rnorm <= rtol * bnorm, iter, rnorm / bnorm)
+            return FlowTransformBindings.SolverResult{T}(rnorm <= rtol * bnorm, iter, rnorm / bnorm)
         end
         α = rz / pAp
         rr, r̄ = _cg_step!(Φ, r, p, Ap, α, c, lb)
         rnorm = sqrt(rr)
         rnorm <= rtol * bnorm && begin
             FlowGeometries.Operators.project_out_constant!(Φ, c; execution = lb)
-            return SolverResult{T}(true, iter, rnorm / bnorm)
+            return FlowTransformBindings.SolverResult{T}(true, iter, rnorm / bnorm)
         end
         _precondition!(z, r, grid, c, pre, state.mgbuffers; execution = execution)
         rz_new, z̄, zAp = _cg_dots!(r, z, Ap, r̄, c, lb, flex)
@@ -632,7 +629,7 @@ function _cg_solve!(Φ::AbstractArray{T}, RHS, grid, solver::CGSolver, c, state:
         rz = rz_new
     end
     FlowGeometries.Operators.project_out_constant!(Φ, c; execution = lb)
-    return SolverResult{T}(false, solver.max_iter, rnorm / bnorm)
+    return FlowTransformBindings.SolverResult{T}(false, solver.max_iter, rnorm / bnorm)
 end
 
 @inline _negate(_I, L) = -L

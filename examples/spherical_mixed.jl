@@ -15,10 +15,9 @@ include(joinpath(@__DIR__, "..", "reference_flows", "reference_flows.jl"))
 speed(U) = sqrt.(U[:, :, 1] .^ 2 .+ U[:, :, 2] .^ 2)
 
 const NLON, NLAT = 64, 32
-λ = range(0, 2π - 2π / NLON; length = NLON)
+λ = FG.Axes.PeriodicUniformAxis(0.0, 2π, NLON)
 φ = range(-π / 2 + π / (2NLAT), π / 2 - π / (2NLAT); length = NLAT)
-grid = FG.Grids.StructuredGrid(FG.Geometry.SphericalGeometry(1.0), λ, φ;
-                               topology = (true, false), period = (2π, nothing))
+grid = FG.Grids.StructuredGrid(FG.Geometry.SphericalGeometry(1.0), λ, φ)
 
 u, v, = ReferenceFlows.kelvin_ekman_flow(grid)
 U = cat(u, v; dims = 3)

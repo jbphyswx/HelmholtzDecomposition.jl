@@ -115,6 +115,10 @@ const _SphericalGrid =
 inverts_discrete_laplacian(::Union{CartesianSpectralSolver,CartesianBoundedSolver,
                                    CartesianRealTransformSolver}) = true
 
+# A transform divides by the eigenvalues once and reports no outcome.
+_outcome_type(::Union{CartesianSpectralSolver,CartesianBoundedSolver,CartesianRealTransformSolver,
+                      SphericalSpectralSolver}, ::Type{T}) where {T} = Nothing
+
 # The solvers with a `helmholtz_decompose_spectral` route.
 has_spectral_route(::AbstractPoissonSolver) = false
 has_spectral_route(::Union{CartesianSpectralSolver,CartesianNUFFTSolver,SphericalSpectralSolver,

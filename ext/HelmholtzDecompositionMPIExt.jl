@@ -73,28 +73,41 @@ function HD._decompose_batch!(
     _gather!(batch.harmonic_fraction, nf, nranks, rank, comm)
     _gather!(batch.residual_fraction, nf, nranks, rank, comm)
 
-    # The convergence diagnostics are structs, so they ride in one scalar buffer: `converged`,
-    # `iterations` and `residual` for the primal solve and each of the `P` dual ones.
-    w = 3 * (1 + P)
+    # The solve outcomes are structs, so they ride in one scalar buffer: `converged`, `iterations` and
+    # `residual` for each of the primal and dual solves that reports one; an exact transform reports none.
+    outcomes(i) = (HD._outcome_at(batch.χ_solve, i), batch.rot_solve[i]...)
+    w = 3 * count(!isnothing, outcomes(1))
+    w == 0 && return batch
     flat = zeros(T, w * nf)
     for i in _block(nf, nranks, rank)
-        o = w * (i - 1)
-        for (k, s) in enumerate((batch.χ_solve[i], batch.rot_solve[i]...))
-            flat[o + 3k - 2] = T(s.converged)
-            flat[o + 3k - 1] = T(s.iterations)
-            flat[o + 3k] = s.residual
-        end
+        _pack!(flat, w * (i - 1), outcomes(i))
     end
     _gather!(flat, nf, nranks, rank, comm)
     for i in 1:nf
-        o = w * (i - 1)
-        batch.χ_solve[i] = HD.SolverResult{T}(!iszero(flat[o + 1]), Int(flat[o + 2]), flat[o + 3])
-        batch.rot_solve[i] = ntuple(Val(P)) do p
-            q = o + 3p
-            HD.SolverResult{T}(!iszero(flat[q + 1]), Int(flat[q + 2]), flat[q + 3])
-        end
+        got = _unpack(outcomes(i), flat, w * (i - 1), T)
+        HD._set_outcome!(batch.χ_solve, i, first(got))
+        batch.rot_solve[i] = Base.tail(got)
     end
     return batch
 end
+
+function _pack!(flat, o::Int, outcomes::Tuple)
+    for s in outcomes
+        s === nothing && continue
+        flat[o + 1], flat[o + 2], flat[o + 3] = s.converged, s.iterations, s.residual
+        o += 3
+    end
+    return flat
+end
+
+# `outcomes` with each reported one read back from `flat` at offset `o` on.
+_unpack(::Tuple{}, flat, o::Int, ::Type{T}) where {T} = ()
+function _unpack(outcomes::Tuple, flat, o::Int, ::Type{T}) where {T}
+    s, o′ = _unpack_one(first(outcomes), flat, o, T)
+    return (s, _unpack(Base.tail(outcomes), flat, o′, T)...)
+end
+_unpack_one(::Nothing, flat, o::Int, ::Type{T}) where {T} = (nothing, o)
+_unpack_one(::HD.FlowTransformBindings.SolverResult, flat, o::Int, ::Type{T}) where {T} =
+    (HD.FlowTransformBindings.SolverResult{T}(!iszero(flat[o + 1]), Int(flat[o + 2]), flat[o + 3]), o + 3)
 
 end # module

@@ -206,7 +206,7 @@ function HD.solve_poisson!(
     kwargs...,
 ) where {T<:AbstractFloat}
     iters, resid, converged = _inverse!(Φ, RHS, solver, state)
-    return HD.SolverResult{T}(converged, iters, T(resid))
+    return FTB.SolverResult{T}(converged, iters, T(resid))
 end
 
 function HD.spectral_inverse!(
@@ -305,7 +305,7 @@ function HD.prepare_spectral(solver::HD.SphericalNUSHTSolver,
 end
 
 HD.allocate_result(st::NUSHTSpectralState{T}, grid::FG.Grids.AbstractGrid{<:FG.Geometry.AbstractSphericalGeometry,T}) where {T} =
-    HD._spectral_result(st.stage, T, size(grid), Val(2), Val(1))
+    HD._spectral_result(st.stage, T, size(grid), Val(2), Val(1), HD._unsolved(FTB.SolverResult{T}))
 
 """
     _spin_hodge!(result, solver, state, U, grid) -> result
@@ -343,7 +343,7 @@ function _spin_hodge!(result::HD.HelmholtzResult{2,1,T}, solver::HD.SphericalNUS
     fill!(ap, zero(eltype(ap)))
     _, iters, resid, ok = NUFSHT.nusht_solve_spin!(ap, V, st.op; ws = st.ws, rtol = solver.rtol,
                                                    maxiter = solver.maxiter)
-    fit = HD.SolverResult{T}(ok, iters, T(resid))
+    fit = FTB.SolverResult{T}(ok, iters, T(resid))
 
     # Column `m` of `apr` holds `₊a_{ℓ,−m}`, so `₋a = sgn · conj(apr)`. The `|m| > ℓ` slots are zero in
     # `ap` and stay zero in every array formed from it.

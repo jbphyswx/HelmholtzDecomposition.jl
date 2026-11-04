@@ -17,11 +17,10 @@ speed(U) = sqrt.(U[:, :, 1] .^ 2 .+ U[:, :, 2] .^ 2)
 const N = 64
 const L = 1.0
 
-# Ranges, not `collect`: FlowGeometries proves uniformity from the axis TYPE, and a `Vector` is not
-# provably uniform, so collecting one here would cost the direct transform.
-axis = range(0.0, L - L / N; length = N)
-grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry{Float64}(), axis, axis;
-                               topology = (true, true), period = (L, L))
+# FlowGeometries reads a periodic direction's uniformity from its axis type; a `PeriodicUniformAxis` is N
+# equal cells around the period, which selects the FFT solve.
+axis = FG.Axes.PeriodicUniformAxis(0.0, L, N)
+grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry{Float64}(), axis, axis)
 
 u, v, = ReferenceFlows.rankine_vortex_with_source(grid)
 U = cat(u, v; dims = 3)

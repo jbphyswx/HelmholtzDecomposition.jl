@@ -35,18 +35,18 @@ function grid_kinds()
     ys = range(0.0, 0.8; length = 9)
     stretched = cumsum(vcat(0.0, 0.05 .+ 0.03 .* sin.(range(0, 3π; length = 11))))
     hole = trues(12, 9); hole[5:7, 4:5] .= false
-    xp = range(0.0, 1.0 - 1 / 12; length = 12)
+    xp = FG.Axes.PeriodicUniformAxis(0.0, 1.0, 12)
     return [
         ("bounded, Neumann", FG.Grids.StructuredGrid(CART, xs, ys), OPS.Neumann(), true),
         ("bounded, Dirichlet", FG.Grids.StructuredGrid(CART, xs, ys), OPS.Dirichlet(), true),
         ("stretched", FG.Grids.StructuredGrid(CART, stretched, ys), OPS.Neumann(), true),
-        ("channel", FG.Grids.StructuredGrid(CART, xp, ys; topology = (FG.Grids.Periodic(), FG.Grids.Bounded()), period = 1.0),
+        ("channel", FG.Grids.StructuredGrid(CART, xp, ys),
          OPS.Neumann(), false),
         ("masked hole", FG.Grids.StructuredGrid(CART, xs, ys; mask = hole), OPS.Neumann(), false),
         ("spherical lat-lon", FG.Grids.StructuredGrid(FG.Geometry.SphericalGeometry(1.0), FG.Axes.PeriodicUniformAxis(0.0, 2π, 16),
                                                       range(-π / 2 + π / 20, π / 2 - π / 20; length = 10)), OPS.Neumann(), false),
-        ("3-D periodic", FG.Grids.StructuredGrid(CART, xp, range(0.0, 0.8 - 0.1; length = 8), range(0.0, 0.5 - 0.1; length = 5);
-                                                 topology = ntuple(_ -> FG.Grids.Periodic(), 3), period = (1.0, 0.8, 0.5)),
+        ("3-D periodic", FG.Grids.StructuredGrid(CART, xp, FG.Axes.PeriodicUniformAxis(0.0, 0.8, 8),
+                                                 FG.Axes.PeriodicUniformAxis(0.0, 0.5, 5)),
          OPS.Neumann(), false),
         ("3-D bounded", FG.Grids.StructuredGrid(CART, xs, ys, range(0.0, 0.5; length = 6)), OPS.Neumann(), true),
         ("3-D spherical shell", FG.Grids.StructuredGrid(FG.Geometry.SphericalGeometry(1.0), FG.Axes.PeriodicUniformAxis(0.0, 2π, 12),

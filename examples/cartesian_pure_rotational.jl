@@ -18,9 +18,8 @@ const L = 1.0
 
 println("=== Cartesian pure rotational (Taylor–Green) ===")
 for N in (32, 64, 128)
-    axis = range(0.0, L - L / N; length = N)
-    grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry{Float64}(), axis, axis;
-                                   topology = (true, true), period = (L, L))
+    axis = FG.Axes.PeriodicUniformAxis(0.0, L, N)
+    grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry{Float64}(), axis, axis)
     u, v, = ReferenceFlows.taylor_green_vortex(grid)
     U = cat(u, v; dims = 3)
     result = HD.helmholtz_decompose(U, grid)

@@ -30,9 +30,13 @@ function dual_grid(grid::FlowGeometries.Grids.StructuredGrid{T,G,N}, va::Val, vb
     return FlowGeometries.Grids.StructuredGrid(
         FlowGeometries.Grids.grid_geometry(grid), axes_dual...;
         mask = FlowGeometries.Operators.corner_mask(fm, a, b), topology = FlowGeometries.Grids.topology(grid),
-        period = ntuple(d -> FlowGeometries.Grids.period(grid, d), Val(N)),
+        period = map(_dual_period, axes_dual, ntuple(d -> FlowGeometries.Grids.period(grid, d), Val(N))),
     )
 end
+
+# A `PeriodicUniformAxis` carries its own period.
+_dual_period(::FlowGeometries.Axes.PeriodicUniformAxis, _) = nothing
+_dual_period(::AbstractVector, P) = P
 
 dual_grid(grid::FlowGeometries.Grids.CurvilinearGrid, ::Val{a}, ::Val{b}, fm::FlowGeometries.Operators.FaceMetrics) where {a,b} =
     dual_grid(grid, a, b, fm)
@@ -100,6 +104,7 @@ _dual_axis(grid, ::Val{d}, ::Val{a}, ::Val{b}) where {d,a,b} =
 # A primal direction's axis in the form a corner axis of a uniform direction takes, so the `P` dual
 # grids of one primal grid share a type.
 @inline _cell_axis(x::AbstractRange) = FlowGeometries.Axes.UniformAxis(first(x), step(x), length(x))
+@inline _cell_axis(x::FlowGeometries.Axes.PeriodicUniformAxis) = x
 @inline _cell_axis(x) = x
 
 """

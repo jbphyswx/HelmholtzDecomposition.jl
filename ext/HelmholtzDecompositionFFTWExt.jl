@@ -137,7 +137,7 @@ function HD.solve_poisson!(
     state.scratch .= ifelse.(iszero.(λ), zero(T), state.scratch ./ λ)
     state.inverse * state.scratch
     @. Φ = state.scratch * state.norm
-    return HD.SolverResult{T}(true, 1, zero(T))
+    return nothing
 end
 
 end # module

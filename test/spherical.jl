@@ -71,7 +71,6 @@ Test.@testset "split and potentials against closed forms" begin
                 χ, G, R = harmonic_fields(λ, φ, m, a, b)
                 s = maximum(abs, χ)
                 g = HD.helmholtz_decompose_spectral(G, grid; solver)
-                Test.@test g.χ_solve.converged
                 Test.@test nrm(g.u_rot) / nrm(G) < 100ε
                 Test.@test nrm(g.u_div .- G) / nrm(G) < 100ε
                 Test.@test maximum(abs, g.u_harm) == 0

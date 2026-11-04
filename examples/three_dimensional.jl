@@ -11,9 +11,8 @@ using FFTW: FFTW
 
 const N = 32
 const L = 2π
-axis = range(0.0, L - L / N; length = N)
-grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry{Float64}(), axis, axis, axis;
-                               topology = (true, true, true), period = (L, L, L))
+axis = FG.Axes.PeriodicUniformAxis(0.0, L, N)
+grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry{Float64}(), axis, axis, axis)
 
 A, B, C = 1.0, 0.7, 0.5
 U = zeros(N, N, N, 3)

@@ -10,16 +10,14 @@ Timing the allocating entry point sums all three and hides which one moved.
 `units` gives the call's time as a multiple of the operation it is built from, timed alone: one serial
 application of the grid's Laplacian for a staggered decomposition, one type-1 and type-2 NUFFT pair at
 the fit's modes for a Cartesian point cloud. `iters` is the CG iterations of the χ solve and of the
-largest rotational solve, or the fit's iterations; a multigrid-preconditioned solve whose count stays
-flat as the grid is refined is at its `h`-independent rate.
+largest rotational solve, or the fit's iterations, `—` for a solve by an exact transform; a
+multigrid-preconditioned solve whose count stays flat as the grid is refined is at its `h`-independent
+rate.
 
 `Base.summarysize(plan)` is reported alongside, in the same table. The plan holds one array per
 face direction for the area, one for the gap, one per direction for the Laplacian coefficients, and
 the cell diagonal and measure, on the primal grid and on each of the `P` dual grids. On a 3-D grid
 that total is several times the field it operates on.
-
-A case that raises is reported as its exception type and the run continues, so the table records
-which paths execute.
 
 Sizes:
 
@@ -102,6 +100,14 @@ function header()
     println("  ", "-"^132)
 end
 
+# The `iters` column: the χ solve's iterations and the most of the rotation solves'.
+_iters(::Nothing) = "—"
+_iters(s::FTB.SolverResult) = string(s.iterations)
+function _iters_column(res)
+    rot = [s.iterations for s in res.rot_solve if s !== nothing]
+    return string(_iters(res.χ_solve), "/", isempty(rot) ? "—" : maximum(rot))
+end
+
 # ---------------------------------------------------------------------------
 # Configuration, printed first
 # ---------------------------------------------------------------------------
@@ -134,9 +140,7 @@ const SPH = FG.Geometry.SphericalGeometry(1.0)
 
 _bounded(n, d) = FG.Grids.StructuredGrid(CART, ntuple(_ -> range(0.0, 1.0; length = n), d)...)
 
-_periodic(n, d) = FG.Grids.StructuredGrid(
-    CART, ntuple(_ -> range(0.0, 1.0 - 1 / n; length = n), d)...;
-    topology = ntuple(_ -> true, d), period = ntuple(_ -> 1.0, d))
+_periodic(n, d) = FG.Grids.StructuredGrid(CART, ntuple(_ -> FG.Axes.PeriodicUniformAxis(0.0, 1.0, n), d)...)
 
 function _masked(n)
     m = trues(n, n)
@@ -153,12 +157,12 @@ end
 _clenshaw_curtis(nlat) =
     FG.Connectivity.structured_grid(FG.SphericalSampling.ClenshawCurtisSampling(), nlat; geometry = SPH)
 
-# Longitude as a range, so its uniformity is provable from the axis type.
+# Longitude as a `PeriodicUniformAxis`, so its uniformity around the circle is provable from the axis type.
 function _latlon(nlat)
     nlon = 2nlat
-    λ = range(0.0, 2π - 2π / nlon; length = nlon)
+    λ = FG.Axes.PeriodicUniformAxis(0.0, 2π, nlon)
     φ = range(-π / 2 + π / (2nlat), π / 2 - π / (2nlat); length = nlat)
-    return FG.Grids.StructuredGrid(SPH, λ, φ; topology = (true, false), period = (2π, 0.0))
+    return FG.Grids.StructuredGrid(SPH, λ, φ)
 end
 
 # A curvilinear mesh stretched in both directions (cell aspect ratios 0.36–2.8) and sheared, with a
@@ -201,8 +205,7 @@ function structured_case(label, grid; boundary = FG.Operators.Neumann(), solver 
                  samples = 10)
     record!(; case = label, solver = string(nameof(typeof(plan.solver))),
             plan = tplan, workspace = tws, call = tcall, planbytes = Base.summarysize(plan),
-            units = tcall.time / tlap.time,
-            iters = "$(res.χ_solve.iterations)/$(maximum(s -> s.iterations, res.rot_solve))")
+            units = tcall.time / tlap.time, iters = _iters_column(res))
     return nothing
 end
 
@@ -260,7 +263,7 @@ function scattered_case(label, npoints::Int, nk::Int, nufft)
     # transform does not read: it takes the coordinates and the period.
     measure = fill(Lx * Ly / npoints, npoints)
     grid = FG.Grids.UnstructuredGrid(CART, (x, y), measure;
-                                     periodic = (true, true), period = (Lx, Ly))
+                                     topology = (FG.Grids.Periodic(), FG.Grids.Periodic()), period = (Lx, Ly))
     solver = HD.CartesianNUFFTSolver(nufft; nk = (nk, nk))
     U = randn(npoints, 2)
     t = bench(() -> HD.helmholtz_decompose_spectral(U, grid; solver); samples = 3)
@@ -294,7 +297,7 @@ function cloud_case(label, grid)
         FTB.close!(p)
     end
     record!(; case = label, solver = "spectral, defaults", plan = NA, workspace = NA, call = t,
-            planbytes = -1, units, iters = "$(res.χ_solve.iterations)/$(maximum(s -> s.iterations, res.rot_solve))")
+            planbytes = -1, units, iters = _iters_column(res))
     return nothing
 end
 
@@ -351,7 +354,7 @@ function suite(set::Symbol)
     Lc = 1000e3
     cloud_case("Cartesian cloud M=$ncloud, periodic",
                FG.Grids.UnstructuredGrid(CART, (Lc .* rand(ncloud), Lc .* rand(ncloud)), fill(Lc^2 / ncloud, ncloud);
-                                         periodic = (true, true), period = (Lc, Lc)))
+                                         topology = (FG.Grids.Periodic(), FG.Grids.Periodic()), period = (Lc, Lc)))
     cloud_case("sphere cloud M=$ncloud",
                FG.Grids.UnstructuredGrid(SPH, 2π .* rand(ncloud), asin.(2 .* rand(ncloud) .- 1),
                                          fill(4π / ncloud, ncloud), trues(ncloud)))

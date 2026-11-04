@@ -10,8 +10,8 @@ function _grids()
     mask = trues(12, 9); mask[5:7, 4:5] .= false
     return (
         ("bounded", FG.Grids.StructuredGrid(cart, xs, ys)),
-        ("periodic", FG.Grids.StructuredGrid(cart, range(0.0, 1.0 - 1 / 12; length = 12), range(0.0, 0.9; length = 10);
-                                             topology = (FG.Grids.Periodic(), FG.Grids.Periodic()), period = (1.0, 1.0))),
+        ("periodic", FG.Grids.StructuredGrid(cart, FG.Axes.PeriodicUniformAxis(0.0, 1.0, 12),
+                                             FG.Axes.PeriodicUniformAxis(0.0, 1.0, 10))),
         ("masked", FG.Grids.StructuredGrid(cart, xs, ys; mask = mask)),
         ("spherical", FG.Grids.StructuredGrid(FG.Geometry.SphericalGeometry(1.0), FG.Axes.PeriodicUniformAxis(0.0, 2π, 16),
                                               range(-π / 2 + π / 20, π / 2 - π / 20; length = 10))),

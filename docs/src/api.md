@@ -81,8 +81,10 @@ HelmholtzDecomposition.solve_poisson!
 HelmholtzDecomposition.prepare_solver
 HelmholtzDecomposition.prepare_shared
 HelmholtzDecomposition.select_solver
-HelmholtzDecomposition.SolverResult
 ```
+
+A solve that iterates or fits returns `FlowTransformBindings.SolverResult`: `converged`, `iterations` and
+the final relative `residual`. An exact transform returns `nothing`.
 
 ### Transform solvers
 

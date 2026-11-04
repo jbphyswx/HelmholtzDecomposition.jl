@@ -103,9 +103,10 @@ Test.@testset "device parity with the serial host path" begin
     end
 end
 
-Test.@testset "AutoSolver on a periodic grid, on each device backend" begin
-    # Whatever solver each backend's arrays take, the decomposition is the serial host one, which the FFT
-    # solves exactly, to conjugate gradients' accuracy: `κ(L) · 100eps`, `κ(L) ≈ 30` on this grid.
+Test.@testset "a periodic grid on each device backend" begin
+    # Each decomposition is the serial host one, which the FFT solves exactly, to conjugate gradients'
+    # accuracy: `κ(L) · 100eps`, `κ(L) ≈ 30` on this grid. `AutoSolver` takes the FFT on `KA.CPU()`, whose
+    # arrays FFTW transforms; JLArrays implements no FFT, so its case names conjugate gradients.
     n = 12
     ax = FG.Axes.PeriodicUniformAxis(0.0, 1.0, n)
     grid = FG.Grids.StructuredGrid(CART, ax, ax)
@@ -113,10 +114,11 @@ Test.@testset "AutoSolver on a periodic grid, on each device backend" begin
     fields = [randn(n, n, 2) for _ in 1:2]
     href = HD.helmholtz_decompose_batch(HD.plan_helmholtz(grid; execution = CB.SerialBackend()), fields;
                                         execution = CB.SerialBackend())
-    for (bname, execution, move) in (("JLArrays", CB.GPUBackend(JLArrays.JLBackend()), JLArrays.JLArray),
-                                     ("KA.CPU", CB.GPUBackend(KA.CPU()), identity))
+    for (bname, execution, move, solver) in
+        (("JLArrays", CB.GPUBackend(JLArrays.JLBackend()), JLArrays.JLArray, HD.CGSolver()),
+         ("KA.CPU", CB.GPUBackend(KA.CPU()), identity, HD.AutoSolver()))
         Test.@testset "$bname" begin
-            plan = HD.plan_helmholtz(grid; execution)
+            plan = HD.plan_helmholtz(grid; solver, execution)
             b = HD.helmholtz_decompose_batch(plan, map(move, fields); execution)
             Test.@test isapprox(Array(b.χ), href.χ; rtol = 1e-10)
             Test.@test isapprox(Array(b.u_rot), href.u_rot; rtol = 1e-10)
@@ -130,13 +132,13 @@ Test.@testset "the periodic spectral result is assembled on the device" begin
     # Every step after the forward transform runs on JLArrays; the inverse transforms are the host FFT
     # wrapped, since JLArrays has none.
     n = 12
-    xr = range(0.0, 1.0 - 1 / n; length = n)
-    grid = FG.Grids.StructuredGrid(CART, xr, xr; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()), period = (1.0, 1.0))
+    xr = FG.Axes.PeriodicUniformAxis(0.0, 1.0, n)
+    grid = FG.Grids.StructuredGrid(CART, xr, xr)
     Random.seed!(25)
     U = randn(n, n, 2)
     ks = FTB.wavenumber_axes(Float64, (1.0, 1.0), (n, n))
     V̂ = cat(FFTW.rfft(U[:, :, 1]), FFTW.rfft(U[:, :, 2]); dims = 3)
-    assemble(U, V̂, invert!) = HD._cartesian_result!(HD._spectral_result(U, Float64, (n, n), Val(2), Val(1)), U, V̂,
+    assemble(U, V̂, invert!) = HD._cartesian_result!(HD._spectral_result(U, Float64, (n, n), Val(2), Val(1), nothing), U, V̂,
                                                      HD._derivative_symbol(V̂, Float64, ks),
                                                      similar(V̂, size(V̂)[1:2]), similar(V̂, size(V̂)[1:2]),
                                                      1 / n^2, invert!)

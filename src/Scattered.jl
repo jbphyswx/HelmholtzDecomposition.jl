@@ -251,7 +251,7 @@ end
 @inline _row_weight(w::AbstractVector, i::Int) = @inbounds w[i]
 
 """
-    inverse_nufft!(F, vals, plan, cg, weight, w; rtol, maxiter, atol = 0) -> SolverResult
+    inverse_nufft!(F, vals, plan, cg, weight, w; rtol, maxiter, atol = 0) -> FlowTransformBindings.SolverResult
 
 Least-squares Fourier coefficients of the bandlimited fields matching `vals` at the plan's nodes,
 each node's residual weighted by `w`: conjugate gradients on `(AᴴWA) F = AᴴW vals`, with `A` the
@@ -281,7 +281,7 @@ function inverse_nufft!(F::AbstractArray, vals::AbstractArray,
     RT = eltype(rs)
     _coldot(r, r, rs, weight)
     copyto!(bn, rs)
-    all(iszero, bn) && return SolverResult{RT}(true, 0, zero(RT))
+    all(iszero, bn) && return FlowTransformBindings.SolverResult{RT}(true, 0, zero(RT))
     copyto!(rs_new, rs)
     converged = false
     iters = 0
@@ -339,7 +339,7 @@ function inverse_nufft!(F::AbstractArray, vals::AbstractArray,
     for c in 1:nc
         iszero(bn[c]) || (resid = max(resid, sqrt(rs_new[c] / bn[c])))
     end
-    return SolverResult{RT}(converged, iters, resid)
+    return FlowTransformBindings.SolverResult{RT}(converged, iters, resid)
 end
 
 """
@@ -487,7 +487,8 @@ function _scattered_state(packing, lib, solver::CartesianNUFFTSolver, grid, ::Ty
 end
 
 allocate_result(st::ScatteredState{D,T}, grid::_CartesianCloud{T,D}) where {D,T} =
-    _spectral_result(st.measure, T, (length(st.measure),), Val(D), Val(FlowGeometries.Operators.n_rotation_components(D)))
+    _spectral_result(st.measure, T, (length(st.measure),), Val(D), Val(FlowGeometries.Operators.n_rotation_components(D)),
+                     _unsolved(FlowTransformBindings.SolverResult{T}))
 
 _decompose_spectral!(solver::CartesianNUFFTSolver{L,D}, ::FlowGeometries.Geometry.AbstractCartesianGeometry,
                      result::HelmholtzResult, U::AbstractMatrix{T}, grid::_CartesianCloud{T,D}, execution,
@@ -505,7 +506,7 @@ function _decompose_scattered!(result::HelmholtzResult{D,P,T}, solver::Cartesian
     _check_spectral_result(result, (M,), Val(D))
 
     velocity_hat = st.velocity_hat
-    fit = SolverResult{T}(true, 0, zero(T))
+    fit = FlowTransformBindings.SolverResult{T}(true, 0, zero(T))
     for q in 1:_nfits(st.packing, D)
         _load_samples!(st.buf, st.packing, U, q, D)
         s = inverse_nufft!(st.packed, st.buf, st.plan, st.cg, st.weight, st.measure; rtol = solver.rtol,

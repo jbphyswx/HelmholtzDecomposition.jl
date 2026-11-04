@@ -106,7 +106,7 @@ function HD.solve_poisson!(
     kwargs...,
 ) where {T<:AbstractFloat}
     HD.spectral_inverse!(Φ, RHS, grid, solver, state)
-    return HD.SolverResult{T}(true, 1, zero(T))
+    return nothing
 end
 
 function HD.spectral_inverse!(
@@ -251,7 +251,7 @@ function HD.prepare_spectral(solver::HD.SphericalSpectralSolver,
 end
 
 HD.allocate_result(::FSHSpectralState, grid::FG.Grids.StructuredGrid{T,<:FG.Geometry.AbstractSphericalGeometry,2}) where {T} =
-    HD._spectral_result(Array{T}(undef, 0), T, size(grid), Val(2), Val(1))
+    HD._spectral_result(Array{T}(undef, 0), T, size(grid), Val(2), Val(1), nothing)
 
 """
     _decompose_spectral!(solver, geometry, result, U, grid, execution, state) -> result
@@ -308,11 +308,8 @@ function HD._decompose_spectral!(
         ψ[i, j] = -R * imag(Φ[row, i])
         δ[i, j] = -real(Δ[row, i]) / R
     end
-    ok = HD.SolverResult{T}(true, 1, zero(T))
     result.harmonic_fraction = zero(T)
     result.residual_fraction = HD._measure_ratio(Broadcast.broadcasted((u, a, b) -> u - a - b, U, u_rot, u_div), U, grid)
-    result.χ_solve = ok
-    result.rot_solve = (ok,)
     return result
 end
 

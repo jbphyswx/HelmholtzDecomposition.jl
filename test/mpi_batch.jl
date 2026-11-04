@@ -33,7 +33,8 @@ mpi = HD.helmholtz_decompose_batch(plan, fields; execution = CB.MPIBackend())
 
 ok = length(mpi) == length(fields) &&
      all(mpi[i].u_rot == serial[i].u_rot for i in eachindex(fields)) &&
-     all(mpi[i].χ == serial[i].χ for i in eachindex(fields))
+     all(mpi[i].χ == serial[i].χ for i in eachindex(fields)) &&
+     mpi.χ_solve == serial.χ_solve && mpi.rot_solve == serial.rot_solve
 
 if rank == 0
     println(ok ? "MPI batch OK on $(MPI.Comm_size(comm)) ranks" : "MPI batch MISMATCH")

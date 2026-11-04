@@ -212,7 +212,8 @@ thread count. A `GPUBackend` moves `u` to its device and returns the parts there
 FFT and NUFSHT routes support; the scattered fit and FastSphericalHarmonics hold host state. `state` is
 the solver's [`prepare_spectral`](@ref) state for `grid`, reused across calls and released with
 [`close!`](@ref); without one, a state is built for the call and released on return. A fit stopped
-short of its tolerance returns with its convergence in `χ_solve`; [`helmholtz_project_spectral`](@ref)
+short of its tolerance returns with its convergence in `χ_solve`, and an exact transform reports `nothing`
+there; [`helmholtz_project_spectral`](@ref)
 projects raw coefficients. [`helmholtz_decompose_spectral!`](@ref) writes into a result held across
 calls.
 """
@@ -320,14 +321,15 @@ in the memory the state's transforms run in.
 """
 allocate_result(state, grid::FlowGeometries.Grids.AbstractGrid)
 
-# A result of `N` components over cells `dims`, `P` rotation-potential arrays, allocated like `proto`.
-function _spectral_result(proto::AbstractArray, ::Type{T}, dims::Tuple, ::Val{N}, ::Val{P}) where {T,N,P}
+# A result of `N` components over cells `dims`, `P` rotation-potential arrays, allocated like `proto`, its
+# solves' outcome `outcome` before the first decomposition: a fit's, or `nothing` for an exact transform.
+function _spectral_result(proto::AbstractArray, ::Type{T}, dims::Tuple, ::Val{N}, ::Val{P}, outcome) where {T,N,P}
     u_rot, u_div, u_harm = ntuple(_ -> similar(proto, T, (dims..., N)), Val(3))
     χ = similar(proto, T, dims)
     Rpot = ntuple(_ -> similar(proto, T, dims), Val(P))
-    dummy = SolverResult{T}(false, 0, zero(T))
-    return HelmholtzResult{N,P,T,typeof(u_rot),typeof(χ),typeof(Rpot)}(
-        u_rot, u_div, u_harm, χ, Rpot, similar(proto, T, dims), zero(T), zero(T), dummy, ntuple(_ -> dummy, Val(P)))
+    rots = ntuple(_ -> outcome, Val(P))
+    return HelmholtzResult{N,P,T,typeof(u_rot),typeof(χ),typeof(Rpot),typeof(outcome),typeof(rots)}(
+        u_rot, u_div, u_harm, χ, Rpot, similar(proto, T, dims), zero(T), zero(T), outcome, rots)
 end
 
 function _check_spectral_result(r::HelmholtzResult, dims::Tuple, ::Val{N}) where {N}
@@ -383,9 +385,6 @@ function _cartesian_result!(result::HelmholtzResult{N,P,T}, U, velocity_hat, K, 
     harm2 = (length(U) ÷ N) * sum(x -> abs2(real(x) * scale), view(velocity_hat, zero_mode..., :))
     result.harmonic_fraction = iszero(den) ? zero(T) : sqrt(harm2 / den)
     result.residual_fraction = zero(T)
-    ok = SolverResult{T}(true, 1, zero(T))
-    result.χ_solve = ok
-    result.rot_solve = ntuple(_ -> ok, Val(P))
     return result
 end
 

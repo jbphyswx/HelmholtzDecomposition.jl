@@ -22,7 +22,7 @@ ext/
   HelmholtzDecompositionFSHExt.jl                 # Clenshaw–Curtis sphere
   HelmholtzDecompositionNUFSHTExt.jl              # arbitrary covering sphere
   HelmholtzDecompositionAdaptExt.jl               # how a plan's structs move to a device
-  HelmholtzDecompositionCUDAExt.jl                # CUFFT serves the FFT solvers on a CuArray
+  HelmholtzDecompositionKernelAbstractionsAbstractFFTsExt.jl  # the FFT solvers on a device's arrays
   HelmholtzDecompositionOhMyThreadsExt.jl         # threaded batch
   HelmholtzDecompositionDistributedExt.jl         # multiprocess batch
   HelmholtzDecompositionMPIExt.jl                 # MPI batch
@@ -81,10 +81,10 @@ a workspace of its own releases it before returning.
 - **Where it runs** — `ComputationalBackends.AbstractExecutionBackend`, passed to
   `plan_helmholtz` as `execution`. Every hot loop is written once against `FlowGeometries.Execution.run_indices`,
   which resolves to a serial loop, threaded chunks, or a KernelAbstractions launch with no
-  branching here. On a device backend the solver state lives on the device: `AutoSolver` takes the
-  Cartesian FFT solvers where the package owning the device's arrays declares an FFT library for them
-  (`HelmholtzDecompositionCUDAExt` for a `CuArray`) and multigrid-preconditioned
-  conjugate gradients otherwise, and NUFSHT's plans are built on the device when it is named or is the
+  branching here. On a device backend the solver state lives on the device: with KernelAbstractions and
+  AbstractFFTs loaded, `AutoSolver` takes the Cartesian FFT solvers, which transform through the
+  AbstractFFTs implementation of the device's array package (CUFFT for a `CuArray`); a device whose
+  arrays have none names `CGSolver()`. NUFSHT's plans are built on the device when it is named or is the
   spectral route of a covering sphere. FastSphericalHarmonics, FFTW's real-to-real transforms and the
   scattered fit hold host state.
 
