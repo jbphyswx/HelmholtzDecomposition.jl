@@ -89,11 +89,10 @@ end
 const _CartesianCloud{T,D} =
     FlowGeometries.Grids.UnstructuredGrid{T,<:FlowGeometries.Geometry.AbstractCartesianGeometry,D}
 
-# A NUFFT expands in the same periodic basis an FFT does, over every sample it is handed. The fit's
-# working set is host memory.
+# A NUFFT expands in the same periodic basis an FFT does, over every sample it is handed. The fit runs in the
+# memory of the execution backend, on a device by broadcasts and reductions over the library's device plans.
 supports_boundary(::CartesianNUFFTSolver, ::FlowGeometries.Operators.AbstractBoundaryCondition) = true
 requires_full_domain(::CartesianNUFFTSolver) = true
-supports_backend(::CartesianNUFFTSolver, backend, grid) = backend isa _HostBackend
 
 # The solver expands a point cloud, and its methods take an `UnstructuredGrid` at a matching
 # dimension. A rectilinear grid reaches it only through selection, which then has no
@@ -193,7 +192,7 @@ Held apart from [`inverse_nufft!`](@ref) so a caller with many fields on one poi
 them once: the sizes depend on the node count and the mode count, and on nothing that varies
 between calls.
 """
-struct CGBuffers{A,S,V,L}
+struct CGBuffers{A,S,V,L,E}
     r::A
     d::A
     Ap::A
@@ -212,15 +211,18 @@ struct CGBuffers{A,S,V,L}
     # The iteration's own `α` and `β`, which are the Lanczos recurrence for `AᴴA` and carry the
     # conditioning of the fit — see [`condition_estimate`](@ref).
     lanczos::L
+    # The backend whose memory the mode- and point-space vectors live in: host loops update them, a device's
+    # broadcasts and reductions.
+    exec::E
 end
 
 function CGBuffers(::Type{T}, modes::AbstractArray, values::AbstractArray, maxiter::Int,
-                   noise::Bool) where {T}
+                   noise::Bool, exec = ComputationalBackends.SerialBackend()) where {T}
     nc = size(modes)[end]
     v() = zeros(T, nc)
     return CGBuffers(similar(modes), similar(modes), similar(modes), similar(values),
                      similar(values, noise ? size(values, 1) : 0, nc), similar(values), v(), v(), v(), v(), v(),
-                     CGLanczos(Float64, maxiter, nc))
+                     CGLanczos(Float64, maxiter, nc), exec)
 end
 
 """
@@ -250,6 +252,91 @@ end
 @inline _row_weight(::Nothing, ::Int) = true
 @inline _row_weight(w::AbstractVector, i::Int) = @inbounds w[i]
 
+# The column products under the backend whose memory the arrays live in: the loops above on the host, a reduction
+# per column on a device.
+_coldot(A, B, out, weight, ::ComputationalBackends.AbstractExecutionBackend) = _coldot(A, B, out, weight)
+function _coldot(A::AbstractArray, B::AbstractArray, out::AbstractVector{T}, weight,
+                 ::ComputationalBackends.AbstractGPUBackend) where {T}
+    N = ndims(A)
+    w = _row_weights(weight, Val(N - 1))
+    for c in eachindex(out)
+        out[c] = sum(Broadcast.instantiate(Broadcast.broadcasted(
+            (a, b, wi) -> wi * real(conj(a) * b), selectdim(A, N, c), selectdim(B, N, c), w)))
+    end
+    return out
+end
+
+# The row weights laid along axis 1 of an `R`-dimensional mode array, or one.
+_row_weights(::Nothing, ::Val) = true
+_row_weights(w::AbstractVector, ::Val{R}) where {R} = reshape(w, length(w), ntuple(_ -> 1, Val(R - 1))...)
+
+# One step of the fit along `d`: `F += α d`, `r -= α Ap` and the new `rs_new[c] = ‖r‖²` per column, `α = rs/den`, and
+# the point-space residual where the discrepancy principle is tested.
+function _cg_advance!(F, r, d, Ap, scratch, rpt, rs, rs_new, den, weight, check_atol::Bool,
+                      ::ComputationalBackends.AbstractExecutionBackend)
+    RT = eltype(rs)
+    modes = CartesianIndices(Base.front(size(F)))
+    @inbounds for c in eachindex(den)
+        iszero(den[c]) && (rs_new[c] = rs[c]; continue)
+        α = rs[c] / den[c]
+        acc = zero(RT)
+        for I in modes
+            F[I, c] += α * d[I, c]
+            rI = r[I, c] - α * Ap[I, c]
+            r[I, c] = rI
+            acc += _row_weight(weight, I[1]) * abs2(rI)
+        end
+        rs_new[c] = acc
+        # `A F` advanced by `α A d`, so the point-space residual follows the same step.
+        if check_atol
+            for i in axes(rpt, 1)
+                rpt[i, c] -= α * scratch[i, c]
+            end
+        end
+    end
+    return nothing
+end
+
+function _cg_advance!(F, r, d, Ap, scratch, rpt, rs, rs_new, den, weight, check_atol::Bool,
+                      ::ComputationalBackends.AbstractGPUBackend)
+    N = ndims(F)
+    w = _row_weights(weight, Val(N - 1))
+    for c in eachindex(den)
+        iszero(den[c]) && (rs_new[c] = rs[c]; continue)
+        α = rs[c] / den[c]
+        rc = selectdim(r, N, c)
+        selectdim(F, N, c) .+= α .* selectdim(d, N, c)
+        rc .-= α .* selectdim(Ap, N, c)
+        rs_new[c] = sum(Broadcast.instantiate(Broadcast.broadcasted((x, wi) -> wi * abs2(x), rc, w)))
+        check_atol && (view(rpt, :, c) .-= α .* view(scratch, :, c))
+    end
+    return nothing
+end
+
+# The next direction `d = r + β d`, `β = rs_new/rs`, and `rs ← rs_new`.
+function _cg_direction!(d, r, rs, rs_new, ::ComputationalBackends.AbstractExecutionBackend)
+    modes = CartesianIndices(Base.front(size(d)))
+    @inbounds for c in eachindex(rs)
+        β = iszero(rs[c]) ? zero(eltype(rs)) : rs_new[c] / rs[c]
+        for I in modes
+            d[I, c] = r[I, c] + β * d[I, c]
+        end
+        rs[c] = rs_new[c]
+    end
+    return nothing
+end
+
+function _cg_direction!(d, r, rs, rs_new, ::ComputationalBackends.AbstractGPUBackend)
+    N = ndims(d)
+    for c in eachindex(rs)
+        β = iszero(rs[c]) ? zero(eltype(rs)) : rs_new[c] / rs[c]
+        dc = selectdim(d, N, c)
+        dc .= selectdim(r, N, c) .+ β .* dc
+        rs[c] = rs_new[c]
+    end
+    return nothing
+end
+
 """
     inverse_nufft!(F, vals, plan, cg, weight, w; rtol, maxiter, atol = 0) -> FlowTransformBindings.SolverResult
 
@@ -266,7 +353,6 @@ function inverse_nufft!(F::AbstractArray, vals::AbstractArray,
                         w::AbstractVector; rtol::Real, maxiter::Int, atol::Real = 0)
     nc = size(F)[end]
     npt = size(vals, 1)
-    modes = CartesianIndices(Base.front(size(F)))
     r, d, Ap, scratch, wpt, rpt = cg.r, cg.d, cg.Ap, cg.scratch, cg.wpt, cg.rpt
     check_atol = atol > 0
     check_atol && size(rpt, 1) != npt && throw(ArgumentError(
@@ -279,7 +365,7 @@ function inverse_nufft!(F::AbstractArray, vals::AbstractArray,
     fill!(F, zero(eltype(F)))
     rs = cg.rs; rs_new = cg.rs_new; den = cg.den; bn = cg.bn; rn = cg.rn
     RT = eltype(rs)
-    _coldot(r, r, rs, weight)
+    _coldot(r, r, rs, weight, cg.exec)
     copyto!(bn, rs)
     all(iszero, bn) && return FlowTransformBindings.SolverResult{RT}(true, 0, zero(RT))
     copyto!(rs_new, rs)
@@ -290,25 +376,8 @@ function inverse_nufft!(F::AbstractArray, vals::AbstractArray,
         FlowTransformBindings.nufft_type2!(scratch, plan, d)      # A d
         wpt .= w .* scratch
         FlowTransformBindings.nufft_type1!(Ap, plan, wpt)         # Aᴴ W A d
-        _coldot(d, Ap, den, weight)
-        @inbounds for c in 1:nc
-            iszero(den[c]) && (rs_new[c] = rs[c]; continue)
-            α = rs[c] / den[c]
-            acc = zero(RT)
-            for I in modes
-                F[I, c] += α * d[I, c]
-                rI = r[I, c] - α * Ap[I, c]
-                r[I, c] = rI
-                acc += _row_weight(weight, I[1]) * abs2(rI)
-            end
-            rs_new[c] = acc
-            # `A F` advanced by `α A d`, so the point-space residual follows the same step.
-            if check_atol
-                for i in 1:npt
-                    rpt[i, c] -= α * scratch[i, c]
-                end
-            end
-        end
+        _coldot(d, Ap, den, weight, cg.exec)
+        _cg_advance!(F, r, d, Ap, scratch, rpt, rs, rs_new, den, weight, check_atol, cg.exec)
         @inbounds for c in 1:nc
             β = iszero(rs[c]) ? zero(eltype(rs)) : rs_new[c] / rs[c]
             α = iszero(den[c]) ? zero(eltype(rs)) : rs[c] / den[c]
@@ -317,7 +386,7 @@ function inverse_nufft!(F::AbstractArray, vals::AbstractArray,
         # The discrepancy principle: once the samples are matched to their own noise, further
         # iterations fit the noise, and on an ill-conditioned point set that undoes the answer.
         if check_atol
-            _coldot(rpt, rpt, rn, nothing)
+            _coldot(rpt, rpt, rn, nothing, cg.exec)
             if all(c -> sqrt(rn[c]) <= atol, 1:nc)
                 converged = true
                 break
@@ -327,13 +396,7 @@ function inverse_nufft!(F::AbstractArray, vals::AbstractArray,
             converged = true
             break
         end
-        @inbounds for c in 1:nc
-            β = iszero(rs[c]) ? zero(eltype(rs)) : rs_new[c] / rs[c]
-            for I in modes
-                d[I, c] = r[I, c] + β * d[I, c]
-            end
-            rs[c] = rs_new[c]
-        end
+        _cg_direction!(d, r, rs, rs_new, cg.exec)
     end
     resid = zero(RT)
     for c in 1:nc
@@ -376,6 +439,17 @@ function _unpack!(Fu::AbstractArray{Complex{T},D}, Fv::AbstractArray{Complex{T},
     return Fu, Fv
 end
 
+# The same split under a backend: the loop on the host, broadcasts against the reflected view on a device.
+_unpack!(Fu, Fv, H, ::ComputationalBackends.AbstractExecutionBackend) = _unpack!(Fu, Fv, H)
+function _unpack!(Fu::AbstractArray{Complex{T},D}, Fv::AbstractArray{Complex{T},D}, H::AbstractArray{Complex{T},D},
+                  ::ComputationalBackends.AbstractGPUBackend) where {T,D}
+    Hr = view(H, map(n -> n:-1:1, size(H))...)
+    half = Complex{T}(0.5)
+    Fu .= half .* (H .+ conj.(Hr))
+    Fv .= (-im * half) .* (H .- conj.(Hr))
+    return Fu, Fv
+end
+
 # The fit recovers `prod(nk)` coefficients from `M` samples. Fewer samples than modes leave the
 # normal equations singular, and the fit returns the minimum-norm field among the many that match
 # the samples.
@@ -415,7 +489,7 @@ releases its library plan with [`close!`](@ref).
 **One per task.** Every buffer here is written through during a solve, so concurrent
 decompositions need one each.
 """
-struct ScatteredState{D,T,S,P,A,B,C,G,K,KD,W,V<:AbstractVector{T},Q,R}
+struct ScatteredState{D,T,S,P,A,B,C,G,K,KD,W,V<:AbstractVector{T},Q,R,E}
     packing::S
     plan::P
     packed::A          # one fit's coefficients: (mode_size…, 1)
@@ -428,6 +502,7 @@ struct ScatteredState{D,T,S,P,A,B,C,G,K,KD,W,V<:AbstractVector{T},Q,R}
     measure::V         # each node's measure
     parts::Q           # the rotational, divergent and harmonic spectra, each like `velocity_hat`
     spectra::R         # (mode_size…, P + 2): χ̂, the rotation potential, the divergence
+    exec::E            # the backend every array here lives in the memory of
 end
 
 Base.show(io::IO, s::ScatteredState{D,T}) where {D,T} =
@@ -457,8 +532,9 @@ function _scattered_state(packing, lib, solver::CartesianNUFFTSolver, grid, ::Ty
                           backend) where {T,D}
     periods = ntuple(d -> _require_period(grid, d, T), Val(D))
     # One coordinate vector per direction is FlowGeometries' own layout and is what the plan
-    # takes, so the nodes reach it with no repacking.
-    coords = ntuple(d -> FlowGeometries.Grids.coordinates(grid, d), Val(D))
+    # takes, so the nodes reach it with no repacking, in the memory of `backend`, where the plan runs.
+    coords = ntuple(d -> FlowGeometries.Execution.on_backend(backend, FlowGeometries.Grids.coordinates(grid, d)),
+                    Val(D))
     M = length(first(coords))
     nk = solver.nk
     _require_resolvable(nk, M)
@@ -471,20 +547,24 @@ function _scattered_state(packing, lib, solver::CartesianNUFFTSolver, grid, ::Ty
     packed = similar(proto, Complex{T}, kdims..., 1)
     buf = similar(proto, VT, M, 1)
     velocity_hat = similar(proto, Complex{T}, kdims..., D)
-    cg = CGBuffers(T, packed, buf, solver.maxiter, solver.atol > 0)
+    cg = CGBuffers(T, packed, buf, solver.maxiter, solver.atol > 0, backend)
     ks = ntuple(Val(D)) do d
         T[T(2π) * k / periods[d] for k in FlowTransformBindings.mode_frequencies(plan, d)]
     end
     K = _derivative_symbol(velocity_hat, T, ks)
-    weight = _inner_weights(packing, plan, T)
+    weight = _like(proto, _inner_weights(packing, plan, T))
     measure = copyto!(similar(proto, T, M), FlowGeometries.Grids.measure(grid))
     parts = ntuple(_ -> similar(velocity_hat), Val(3))
     spectra = similar(proto, Complex{T}, kdims..., FlowGeometries.Operators.n_rotation_components(D) + 2)
     return ScatteredState{D,T,typeof(packing),typeof(plan),typeof(packed),typeof(buf),
                           typeof(velocity_hat),typeof(cg),typeof(ks),typeof(K),typeof(weight),typeof(measure),
-                          typeof(parts),typeof(spectra)}(
-        packing, plan, packed, buf, velocity_hat, cg, ks, K, weight, measure, parts, spectra)
+                          typeof(parts),typeof(spectra),typeof(backend)}(
+        packing, plan, packed, buf, velocity_hat, cg, ks, K, weight, measure, parts, spectra, backend)
 end
+
+# `w` in `proto`'s memory.
+_like(_, ::Nothing) = nothing
+_like(proto, w::AbstractVector) = copyto!(similar(proto, eltype(w), length(w)), w)
 
 allocate_result(st::ScatteredState{D,T}, grid::_CartesianCloud{T,D}) where {D,T} =
     _spectral_result(st.measure, T, (length(st.measure),), Val(D), Val(FlowGeometries.Operators.n_rotation_components(D)),
@@ -493,7 +573,7 @@ allocate_result(st::ScatteredState{D,T}, grid::_CartesianCloud{T,D}) where {D,T}
 _decompose_spectral!(solver::CartesianNUFFTSolver{L,D}, ::FlowGeometries.Geometry.AbstractCartesianGeometry,
                      result::HelmholtzResult, U::AbstractMatrix{T}, grid::_CartesianCloud{T,D}, execution,
                      state::ScatteredState) where {L,D,T} =
-    _decompose_scattered!(result, solver, U, state, grid)
+    _decompose_scattered!(result, solver, FlowGeometries.Execution.on_backend(state.exec, U), state, grid)
 
 function _decompose_scattered!(result::HelmholtzResult{D,P,T}, solver::CartesianNUFFTSolver{L,D},
                                U::AbstractMatrix{T}, st::ScatteredState{D,T}, grid) where {D,P,L,T}
@@ -508,7 +588,7 @@ function _decompose_scattered!(result::HelmholtzResult{D,P,T}, solver::Cartesian
     velocity_hat = st.velocity_hat
     fit = FlowTransformBindings.SolverResult{T}(true, 0, zero(T))
     for q in 1:_nfits(st.packing, D)
-        _load_samples!(st.buf, st.packing, U, q, D)
+        _load_samples!(st.buf, st.packing, U, q, D, st.exec)
         s = inverse_nufft!(st.packed, st.buf, st.plan, st.cg, st.weight, st.measure; rtol = solver.rtol,
                            maxiter = solver.maxiter, atol = solver.atol)
         fit = _worst(fit, s)
@@ -516,7 +596,7 @@ function _decompose_scattered!(result::HelmholtzResult{D,P,T}, solver::Cartesian
         # one coefficient vector or many.
         warn_conditioning(condition_estimate(st.cg.lanczos, 1), solver.rtol,
                           solver.condition_limit, M, prod(nk))
-        _store_fit!(velocity_hat, st.packing, st.packed, q, D)
+        _store_fit!(velocity_hat, st.packing, st.packed, q, D, st.exec)
     end
 
     rot, div, harm = st.parts
@@ -544,7 +624,7 @@ end
 function _synthesize!(out, spec::AbstractArray, st::ScatteredState)
     n = _ncolumns(out)
     for q in 1:_nfits(st.packing, n)
-        _load_modes!(st.packed, st.packing, spec, q, n)
+        _load_modes!(st.packed, st.packing, spec, q, n, st.exec)
         FlowTransformBindings.nufft_type2!(st.buf, st.plan, st.packed)
         _store_samples!(out, st.packing, st.buf, q, n)
     end
@@ -572,22 +652,51 @@ function _load_samples!(buf, ::_ComplexPairs, U, q::Int, D::Int)
     return buf
 end
 
-function _store_fit!(velocity_hat, ::_RealComponents, packed, q::Int, D::Int)
+# On a device the samples are gathered by broadcasts.
+_load_samples!(buf, packing, U, q::Int, D::Int, ::ComputationalBackends.AbstractExecutionBackend) =
+    _load_samples!(buf, packing, U, q, D)
+function _load_samples!(buf, ::_RealComponents, U, q::Int, D::Int, ::ComputationalBackends.AbstractGPUBackend)
+    view(buf, :, 1) .= view(U, :, q)
+    return buf
+end
+function _load_samples!(buf, ::_ComplexPairs, U, q::Int, D::Int, ::ComputationalBackends.AbstractGPUBackend)
+    a, b = 2q - 1, 2q
+    if b <= D
+        view(buf, :, 1) .= complex.(view(U, :, a), view(U, :, b))
+    else
+        view(buf, :, 1) .= complex.(view(U, :, a))
+    end
+    return buf
+end
+
+function _store_fit!(velocity_hat, ::_RealComponents, packed, q::Int, D::Int, _)
     copyto!(selectdim(velocity_hat, ndims(velocity_hat), q), selectdim(packed, ndims(packed), 1))
     return velocity_hat
 end
-function _store_fit!(velocity_hat, ::_ComplexPairs, packed, q::Int, D::Int)
+function _store_fit!(velocity_hat, ::_ComplexPairs, packed, q::Int, D::Int, exec)
     a, b = 2q - 1, 2q
     Fa = selectdim(velocity_hat, ndims(velocity_hat), a)
     Fb = b <= D ? selectdim(velocity_hat, ndims(velocity_hat), b) : similar(Fa)
-    _unpack!(Fa, Fb, selectdim(packed, ndims(packed), 1))
+    _unpack!(Fa, Fb, selectdim(packed, ndims(packed), 1), exec)
     return velocity_hat
 end
 
 # Fit `q`'s coefficients for one part's synthesis: component `q`, or the pair packed as `u + iv`,
 # so each pair of components returns through one type 2.
-function _load_modes!(packed, ::_RealComponents, spec, q::Int, D::Int)
+function _load_modes!(packed, ::_RealComponents, spec, q::Int, D::Int, _)
     copyto!(selectdim(packed, ndims(packed), 1), selectdim(spec, ndims(spec), q))
+    return packed
+end
+_load_modes!(packed, p::_ComplexPairs, spec, q::Int, D::Int, ::ComputationalBackends.AbstractExecutionBackend) =
+    _load_modes!(packed, p, spec, q, D)
+function _load_modes!(packed, ::_ComplexPairs, spec, q::Int, D::Int, ::ComputationalBackends.AbstractGPUBackend)
+    a, b = 2q - 1, 2q
+    P = selectdim(packed, ndims(packed), 1)
+    if b <= D
+        P .= selectdim(spec, ndims(spec), a) .+ im .* selectdim(spec, ndims(spec), b)
+    else
+        P .= selectdim(spec, ndims(spec), a)
+    end
     return packed
 end
 function _load_modes!(packed, ::_ComplexPairs, spec, q::Int, D::Int)

@@ -128,22 +128,22 @@ const _SphericalTransform = Union{SphericalSpectralSolver,SphericalNUSHTSolver}
 preconditions(::_SphericalTransform) = true
 # A spherical transform reads a grid's nodes on the sphere; which node sets each takes is its extension's.
 sampling_known(::_SphericalTransform, grid) = false
-# FastSphericalHarmonics and FFTW's real-to-real transforms hold their state in host memory.
-supports_backend(::Union{SphericalSpectralSolver,CartesianBoundedSolver}, backend, grid) =
-    backend isa _HostBackend
 
 """
-    _auto_candidates(grid) -> Tuple
+    _auto_candidates(grid, backend) -> Tuple
 
-The transform solvers [`AutoSolver`](@ref) tries for the staggered decomposition on `grid`, in
-order: on a Cartesian grid the periodic FFT, FFTW's bounded transform, then the bounded transform
-through any `AbstractFFTs` backend. Each inverts the discrete `L`. The first whose library is loaded
-and whose requirements the grid and the execution backend meet is taken, and the iterative
-[`CGSolver`](@ref) otherwise.
+The transform solvers [`AutoSolver`](@ref) tries for the staggered decomposition on `grid` under
+`backend`, in order: on a Cartesian grid the periodic FFT, then the two bounded transforms, FFTW's
+first on the host and the one through the device's own `AbstractFFTs` library first on a device, where
+FFTW's runs on the host. Each inverts the discrete `L`. The first whose library is loaded and whose
+requirements the grid and the execution backend meet is taken, and the iterative [`CGSolver`](@ref)
+otherwise.
 """
-_auto_candidates(::_CartesianGrid) =
+_auto_candidates(::_CartesianGrid, ::ComputationalBackends.AbstractExecutionBackend) =
     (CartesianSpectralSolver(), CartesianBoundedSolver(), CartesianRealTransformSolver())
-_auto_candidates(::FlowGeometries.Grids.AbstractGrid) = ()
+_auto_candidates(::_CartesianGrid, ::ComputationalBackends.AbstractGPUBackend) =
+    (CartesianSpectralSolver(), CartesianRealTransformSolver(), CartesianBoundedSolver())
+_auto_candidates(::FlowGeometries.Grids.AbstractGrid, _) = ()
 
 """
     _spectral_candidates(grid) -> Tuple

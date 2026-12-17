@@ -9,6 +9,7 @@ using ComputationalBackends: ComputationalBackends as CB
 using FFTW: FFTW
 using FastSphericalHarmonics: FastSphericalHarmonics
 using NUFSHT: NUFSHT
+using SpectralBackends: SpectralBackends
 using OhMyThreads: OhMyThreads
 using Random: Random
 
@@ -53,7 +54,8 @@ Test.@testset "spherical transforms" begin
                                  range(-π / 2 + π / 48, π / 2 - π / 48; length = 24))
     for (name, grid, solver) in (("Fejér first rule, FastSphericalHarmonics", cc, HD.SphericalSpectralSolver()),
                                  ("longitude–latitude, NUFSHT", ll,
-                                  HD.SphericalNUSHTSolver(; tol = 1e-10, rtol = 1e-12)))
+                                  HD.SphericalNUSHTSolver(; tol = 1e-10, rtol = 1e-12,
+                                                          nufft = SpectralBackends.DirectSumSpectralBackend())))
         Test.@testset "$name" begin
             φ = FG.Grids.coordinates(grid, 2)
             # `ΔY₁₀ = −2 Y₁₀` on the unit sphere, by the transform alone.

@@ -12,7 +12,8 @@ The backend a single decomposition's own loops run on, resolved once at plan tim
 KernelAbstractions extension, which FlowGeometries asks for where it first allocates or moves an array.
 
 `DistributedBackend` and `MPIBackend` spread *fields across processes*, which is
-[`helmholtz_decompose_batch`](@ref)'s axis, and are refused for the index space inside one field.
+[`helmholtz_decompose_batch`](@ref)'s axis; one field's own loops run on the calling process under the
+inner backend.
 """
 resolve_execution_backend(b::ComputationalBackends.AbstractSerialBackend) = b
 resolve_execution_backend(b::ComputationalBackends.AbstractThreadedBackend) = b
@@ -62,10 +63,9 @@ FlowGeometries.Execution.run_cells(f::F, dims::NTuple{N,Int}, b::LoopSizedThread
                                    outs::FlowGeometries.Execution.Written...) where {F,N} =
     FlowGeometries.Execution.run_cells(f, dims, loop_backend(b, prod(dims)), outs...)
 
-resolve_execution_backend(b::ComputationalBackends.AbstractExecutionBackend) = throw(ArgumentError(
-    "$(typeof(b)) parallelises over fields, not over the index space within one field. Pass it " *
-    "to `helmholtz_decompose_batch` instead; `plan_helmholtz`'s `execution` selects how the loops " *
-    "inside a single decomposition run."))
+resolve_execution_backend(b::Union{ComputationalBackends.AbstractDistributedBackend,
+                                   ComputationalBackends.AbstractMPIBackend}) =
+    resolve_execution_backend(ComputationalBackends.local_backend(b))
 
 # The backends whose loops run on the host, over host memory.
 const _HostBackend = Union{ComputationalBackends.AbstractSerialBackend,
@@ -79,6 +79,22 @@ struct _Threads <: _Capability end
 struct _HostFFT <: _Capability end
 struct _DeviceFFT <: _Capability end
 _available(::_Capability) = false
+
+# A host buffer of `dims` for a library that transforms host memory alone (FastSphericalHarmonics, FFTW's
+# real-to-real transforms), which a field from `backend`'s memory passes through: `nothing` on a host backend,
+# whose fields are host arrays.
+_host_stage(::_HostBackend, ::Type{T}, ::Dims) where {T} = nothing
+_host_stage(::ComputationalBackends.AbstractGPUBackend, ::Type{T}, dims::Dims) where {T} = Array{T}(undef, dims)
+
+# `A`'s values in host memory: `A` itself, or its copy in `stage`.
+_to_host(::Nothing, A) = A
+_to_host(stage::Array, A) = copyto!(stage, A)
+
+# Where a solve writes the host values of its output `A`, and `A` filled from them.
+_host_out(A, ::Nothing) = A
+_host_out(_, stage::Array) = stage
+_from_host!(A, ::Nothing) = A
+_from_host!(A, stage::Array) = copyto!(A, stage)
 
 # Every buffer this package owns: zeroed, in the memory `backend`'s loops write.
 @inline _zeros(backend, ::Type{T}, dims::Dims) where {T} =

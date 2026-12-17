@@ -46,16 +46,19 @@ end
 """
     SphericalSpectralState
 
-The transposed coefficient array and the per-mode eigenvalues, in Float64, built once.
+The transposed coefficient array and the per-mode eigenvalues, in Float64, built once, and the host buffer
+a device field passes through.
 
 `FastSphericalHarmonics` wants `(nlat, nlon)` where the grid is `(nlon, nlat)`, so a solve has to
 transpose in and out, converting the grid's element type to Float64 and back. Allocating that array
-inside `solve_poisson!` allocates it once per potential per field of a batch.
+inside `solve_poisson!` allocates it once per potential per field of a batch. FastTransforms runs on the
+host, so under a `GPUBackend` the right-hand side is copied to `stage` and the potential copied back from it.
 """
-struct SphericalSpectralState{A<:AbstractMatrix{Float64},E<:AbstractVector{Float64},C}
+struct SphericalSpectralState{A<:AbstractMatrix{Float64},E<:AbstractVector{Float64},C,S}
     coeffs::A
     inv_eig::E      # 1/λ_ℓ per ℓ, with ℓ = 0 zeroed
     cache::C        # this task's own FastTransforms plans
+    stage::S        # host `(nlon, nlat)` buffer of a device field; `nothing` on a host backend
 end
 
 # FastTransforms builds its sphere plans with `fftw_plan_many_r2r` on the libfftw3 FFTW.jl loads, whose
@@ -64,16 +67,10 @@ end
 # backend the plan runs on. Execution needs no lock when each task owns its plans; two tasks executing
 # one plan corrupt each other through its scratch, so the cache lives on the per-task state.
 
-HD._backend_message(::HD.SphericalSpectralSolver, backend) =
-    "SphericalSpectralSolver runs on the host: FastSphericalHarmonics wraps FastTransforms, which has " *
-    "no device implementation, and cannot run under $(nameof(typeof(backend))). Plan this grid with a " *
-    "host `execution`, or on the device with `CGSolver()`."
-
-function HD.prepare_solver(solver::HD.SphericalSpectralSolver,
+function HD.prepare_solver(::HD.SphericalSpectralSolver,
                            grid::FG.Grids.StructuredGrid{T,<:FG.Geometry.AbstractSphericalGeometry,2},
                            ::FG.Operators.AbstractBoundaryCondition;
                            execution = CB.SerialBackend(), shared = nothing) where {T}
-    HD._require_backend(solver, execution, grid)
     nlon, nlat = size(grid)
     R = Float64(FG.Geometry.radius(FG.Grids.grid_geometry(grid)))
     coeffs = zeros(Float64, nlat, nlon)
@@ -93,7 +90,7 @@ function HD.prepare_solver(solver::HD.SphericalSpectralSolver,
         end
     end
     fill!(coeffs, zero(Float64))
-    return SphericalSpectralState(coeffs, inv_eig, cache)
+    return SphericalSpectralState(coeffs, inv_eig, cache, HD._host_stage(execution, T, (nlon, nlat)))
 end
 
 function HD.solve_poisson!(
@@ -117,8 +114,9 @@ function HD.spectral_inverse!(
     nlon, nlat = size(grid)
 
     C = state.coeffs
+    R = HD._to_host(state.stage, RHS)
     @inbounds for j in 1:nlat, i in 1:nlon
-        C[j, i] = RHS[i, j]
+        C[j, i] = R[i, j]
     end
     FTB.with_fasttransforms_threads(() -> FSH.sph_transform!(C; cache = state.cache))
     # Every stored mode, `ℓ = row + |m| − 1` in column `2|m| + (m ≥ 0)` (`FSH.sph_mode`); `ℓ = 0` is the
@@ -127,10 +125,11 @@ function HD.spectral_inverse!(
         C[row, col] *= state.inv_eig[row + col ÷ 2]
     end
     FTB.with_fasttransforms_threads(() -> FSH.sph_evaluate!(C; cache = state.cache))
+    P = HD._host_out(Φ, state.stage)
     @inbounds for j in 1:nlat, i in 1:nlon
-        Φ[i, j] = C[j, i]
+        P[i, j] = C[j, i]
     end
-    return Φ
+    return HD._from_host!(Φ, state.stage)
 end
 
 # ---------------------------------------------------------------------------
@@ -223,20 +222,28 @@ end
 The spin-weighted transforms' plans on one Fejér first-rule grid, for spin 1 and spin 0, and the spin-1
 field the forward transform runs in place on, in Float64. `spinsph_transform!` and `spinsph_evaluate!`
 key their plans on `(s, N)` and share the `spinsph2fourier` plan; all of them are built here, under
-FFTW.jl's planner lock, so a decomposition plans nothing.
+FFTW.jl's planner lock, so a decomposition plans nothing. The result lives in the memory of the execution
+backend (`proto`); FastTransforms runs on the host, so under a `GPUBackend` the velocity is copied to `stage`
+and the decomposition written to `host`, then copied to the result.
 """
-struct FSHSpectralState{C,V<:AbstractMatrix{ComplexF64}}
+struct FSHSpectralState{C,V<:AbstractMatrix{ComplexF64},P,S,H}
     cache::C
     V::V
+    proto::P        # an empty array in the result's memory
+    stage::S        # host `(nlon, nlat, 2)` copy of a device velocity; `nothing` on a host backend
+    host::H         # host result of a device decomposition; `nothing` on a host backend
 end
 
 HD.close!(s::FSHSpectralState) = s
 
-function HD.prepare_spectral(solver::HD.SphericalSpectralSolver,
+# The host result a decomposition through the host `stage` writes before its copy to the device.
+_host_result(::Nothing, ::Type{T}, dims) where {T} = nothing
+_host_result(::Array, ::Type{T}, dims) where {T} = HD._spectral_result(Array{T}(undef, 0), T, dims, Val(2), Val(1), nothing)
+
+function HD.prepare_spectral(::HD.SphericalSpectralSolver,
                              grid::FG.Grids.StructuredGrid{T,<:FG.Geometry.AbstractSphericalGeometry,2};
                              execution = CB.AutoBackend()) where {T}
     exec = HD.resolve_execution_backend(execution)
-    HD._require_backend(solver, exec, grid)
     nlon, nlat = size(grid)
     V = zeros(ComplexF64, nlat, nlon)
     cache = FSH.SpinSphPlanCache{ComplexF64}()
@@ -247,11 +254,13 @@ function HD.prepare_spectral(solver::HD.SphericalSpectralSolver,
             FSH.spinsph_evaluate!(zeros(ComplexF64, nlat, nlon), 0; cache = cache)
         end
     end
-    return FSHSpectralState(cache, fill!(V, zero(ComplexF64)))
+    stage = HD._host_stage(exec, T, (nlon, nlat, 2))
+    return FSHSpectralState(cache, fill!(V, zero(ComplexF64)), FG.Execution.allocate(exec, T, 0), stage,
+                            _host_result(stage, T, (nlon, nlat)))
 end
 
-HD.allocate_result(::FSHSpectralState, grid::FG.Grids.StructuredGrid{T,<:FG.Geometry.AbstractSphericalGeometry,2}) where {T} =
-    HD._spectral_result(Array{T}(undef, 0), T, size(grid), Val(2), Val(1), nothing)
+HD.allocate_result(st::FSHSpectralState, grid::FG.Grids.StructuredGrid{T,<:FG.Geometry.AbstractSphericalGeometry,2}) where {T} =
+    HD._spectral_result(st.proto, T, size(grid), Val(2), Val(1), nothing)
 
 """
     _decompose_spectral!(solver, geometry, result, U, grid, execution, state) -> result
@@ -270,6 +279,23 @@ function HD._decompose_spectral!(
     execution, st::FSHSpectralState,
 ) where {T<:AbstractFloat}
     HD._check_spectral_result(result, size(grid), Val(2))
+    _fsh_decompose!(_working(result, st.host), HD._to_host(st.stage, U), grid, st)
+    return _copy_result!(result, st.host)
+end
+
+# The result the host decomposition writes, and the result filled from it.
+_working(result, ::Nothing) = result
+_working(_, host) = host
+_copy_result!(result, ::Nothing) = result
+function _copy_result!(result, host)
+    foreach(copyto!, (result.u_rot, result.u_div, result.u_harm, result.χ, result.divergence, result.rotation_potential...),
+            (host.u_rot, host.u_div, host.u_harm, host.χ, host.divergence, host.rotation_potential...))
+    result.harmonic_fraction = host.harmonic_fraction
+    result.residual_fraction = host.residual_fraction
+    return result
+end
+
+function _fsh_decompose!(result::HD.HelmholtzResult{2,1,T}, U::AbstractArray{T,3}, grid, st::FSHSpectralState) where {T}
     nlon, nlat = size(grid)
     R = Float64(FG.Geometry.radius(FG.Grids.grid_geometry(grid)))
     φ = FG.Grids.coordinates(grid, 2)

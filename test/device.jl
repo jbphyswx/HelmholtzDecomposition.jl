@@ -15,6 +15,9 @@ using ComputationalBackends: ComputationalBackends as CB
 using KernelAbstractions: KernelAbstractions as KA
 using JLArrays: JLArrays
 using FFTW: FFTW
+using FastSphericalHarmonics: FastSphericalHarmonics
+using FINUFFT: FINUFFT
+using NonuniformFFTs: NonuniformFFTs
 using FlowTransformBindings: FlowTransformBindings as FTB
 using Random: Random
 
@@ -150,4 +153,48 @@ Test.@testset "the periodic spectral result is assembled on the device" begin
     Test.@test Array(dres.u_div) ≈ href.u_div
     Test.@test Array(dres.χ) ≈ href.χ
     Test.@test dres.harmonic_fraction ≈ href.harmonic_fraction
+end
+
+# The solvers whose libraries transform host memory (FastSphericalHarmonics, FFTW's real-to-real transforms) take a
+# device field through the host, and the scattered fit runs in the backend's memory: each equals the serial result.
+Test.@testset "host-library solvers and the scattered fit on a device backend" begin
+    jl = CB.GPUBackend(JLArrays.JLBackend())
+    ser = CB.SerialBackend()
+    batch(grid, solver, fields, b, move) =
+        HD.helmholtz_decompose_batch(HD.plan_helmholtz(grid; solver, execution = b), map(move, fields); execution = b)
+    Random.seed!(27)
+    fejer = FG.Connectivity.structured_grid(FG.SphericalSampling.Fejer1Sampling(), 12;
+                                            geometry = FG.Geometry.SphericalGeometry(1.0))
+    U = randn(size(fejer)..., 2)
+    fsh = HD.SphericalSpectralSolver()
+    hs = HD.helmholtz_decompose_spectral(U, fejer; solver = fsh, execution = ser)
+    ds = HD.helmholtz_decompose_spectral(JLArrays.JLArray(U), fejer; solver = fsh, execution = jl)
+    Test.@test ds.u_rot isa JLArrays.JLArray
+    Test.@test isapprox(Array(ds.u_rot), hs.u_rot; rtol = 1e-12)
+    Test.@test isapprox(Array(ds.χ), hs.χ; rtol = 1e-12)
+    Test.@test isapprox(Array(ds.divergence), hs.divergence; rtol = 1e-12)
+    # FastSphericalHarmonics preconditioning conjugate gradients on the staggered path.
+    pre = HD.CGSolver(; preconditioner = fsh)
+    Test.@test isapprox(Array(batch(fejer, pre, [U], jl, JLArrays.JLArray).χ), batch(fejer, pre, [U], ser, identity).χ;
+                        rtol = 1e-9)
+    # FFTW's cosine transforms on a bounded grid.
+    box = FG.Grids.StructuredGrid(CART, range(0.0, 1.0; length = 10), range(0.0, 1.0; length = 8))
+    V = randn(10, 8, 2)
+    bounded = HD.CartesianBoundedSolver()
+    bh, bd = batch(box, bounded, [V], ser, identity), batch(box, bounded, [V], jl, JLArrays.JLArray)
+    Test.@test isapprox(Array(bd.χ), bh.χ; rtol = 1e-10)
+    Test.@test isapprox(Array(bd.u_rot), bh.u_rot; rtol = 1e-10)
+    # The scattered fit's device methods, over plain arrays: NonuniformFFTs fits each component, FINUFFT a pair.
+    M = 300
+    x = (2π .* rand(M), 2π .* rand(M))
+    cloud = FG.Grids.UnstructuredGrid(FG.Geometry.CartesianGeometry{Float64}(), x, fill((2π)^2 / M, M);
+                                      period = (2π, 2π), topology = (FG.Grids.Periodic(), FG.Grids.Periodic()))
+    W = hcat(sin.(x[1]) .* cos.(x[2]), cos.(2 .* x[1]) .* sin.(x[2]))
+    for lib in (FTB.FINUFFTBackend(), FTB.NonuniformFFTsBackend())
+        s = HD.CartesianNUFFTSolver(lib; nk = (8, 8), tol = 1e-12, rtol = 1e-12, maxiter = 400)
+        h = HD.helmholtz_decompose_spectral(W, cloud; solver = s, execution = ser)
+        d = HD.helmholtz_decompose_spectral(W, cloud; solver = s, execution = CB.GPUBackend(KA.CPU()))
+        Test.@test isapprox(d.u_rot, h.u_rot; rtol = 1e-10)
+        Test.@test isapprox(d.χ, h.χ; rtol = 1e-10)
+    end
 end

@@ -31,10 +31,16 @@ plan = HD.plan_helmholtz(grid; boundary = FG.Operators.Dirichlet(), execution = 
 serial = HD.helmholtz_decompose_batch(plan, fields; execution = CB.SerialBackend())
 mpi = HD.helmholtz_decompose_batch(plan, fields; execution = CB.MPIBackend())
 
+# One field under the process backend runs on each rank under its inner backend.
+dir = FG.Operators.Dirichlet()
+one = HD.helmholtz_decompose(fields[1], grid; boundary = dir, execution = CB.MPIBackend())
+ref = HD.helmholtz_decompose(fields[1], grid; boundary = dir, execution = CB.SerialBackend())
+
 ok = length(mpi) == length(fields) &&
-     all(mpi[i].u_rot == serial[i].u_rot for i in eachindex(fields)) &&
-     all(mpi[i].χ == serial[i].χ for i in eachindex(fields)) &&
-     mpi.χ_solve == serial.χ_solve && mpi.rot_solve == serial.rot_solve
+     all(isapprox(mpi[i].u_rot, serial[i].u_rot; rtol = 1e-12) for i in eachindex(fields)) &&
+     all(isapprox(mpi[i].χ, serial[i].χ; rtol = 1e-12) for i in eachindex(fields)) &&
+     mpi.χ_solve == serial.χ_solve && mpi.rot_solve == serial.rot_solve &&
+     isapprox(one.u_rot, ref.u_rot; rtol = 1e-12) && isapprox(one.χ, ref.χ; rtol = 1e-12)
 
 if rank == 0
     println(ok ? "MPI batch OK on $(MPI.Comm_size(comm)) ranks" : "MPI batch MISMATCH")

@@ -20,13 +20,9 @@ function _grids()
     )
 end
 
-"""
-    _solvers(grid)
-
-Jacobi- and multigrid-preconditioned conjugate gradients on every grid, and on a Cartesian grid
-`AutoSolver`, which with FFTW loaded resolves to the periodic FFT, the bounded cosine/sine transforms
-(DST-I on the duals) or conjugate gradients on a masked grid.
-"""
+# Jacobi- and multigrid-preconditioned conjugate gradients on every grid, and on a Cartesian grid
+# `AutoSolver`, which with FFTW loaded resolves to the periodic FFT, the bounded cosine/sine transforms
+# (DST-I on the duals) or conjugate gradients on a masked grid.
 function _solvers(grid)
     cg = (("jacobi", HD.CGSolver(; preconditioner = HD.DiagonalScaling())),
           ("mg", HD.CGSolver(; preconditioner = HD.MultigridCycle())))

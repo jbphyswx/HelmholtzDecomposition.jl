@@ -290,7 +290,7 @@ struct AutoSolver <: AbstractPoissonSolver end
 
 _resolve_auto_solver(grid::FlowGeometries.Grids.AbstractGrid, boundary;
                      execution = ComputationalBackends.SerialBackend()) =
-    _first_applicable(_auto_candidates(grid), grid, boundary, execution, CGSolver())
+    _first_applicable(_auto_candidates(grid, execution), grid, boundary, execution, CGSolver())
 
 # The first of `candidates` that applies, and `fallback` where none does.
 _first_applicable(::Tuple{}, grid, boundary, backend, fallback) = fallback

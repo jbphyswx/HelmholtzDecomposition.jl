@@ -1,12 +1,20 @@
 [deps]
+ComputationalBackends = "5c6e2104-4040-447f-8fc0-66ec2223b019"
 FFTW = "7a1cc6ca-52ef-59f5-83cd-3a7055c09341"
+FlowGeometries = "0ccd6995-f618-4175-b01e-f437d0cb4974"
+FlowTransformBindings = "73c6b5d6-1010-4337-8b9e-d550f02c124c"
 HelmholtzDecomposition = "10a91b07-9549-4913-979d-72f12272cfcc"
+Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
+Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
+SpectralBackends = "289ded02-b044-41b2-8b2d-71f2a47755d1"
 Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
+
+[sources]
+ComputationalBackends = {rev = "main", url = "https://github.com/jbphyswx/ComputationalBackends.jl.git"}
+FlowGeometries = {rev = "main", url = "https://github.com/jbphyswx/FlowGeometries.jl.git"}
+FlowTransformBindings = {rev = "main", url = "https://github.com/jbphyswx/FlowTransformBindings.jl.git"}
+HelmholtzDecomposition = {path = ".."}
+SpectralBackends = {rev = "main", url = "https://github.com/jbphyswx/SpectralBackends.jl.git"}
 
 [compat]
 julia = "1.11"
-
-[sources]
-HelmholtzDecomposition = { path = ".." }
-ComputationalBackends = { url = "https://github.com/jbphyswx/ComputationalBackends.jl.git" }
-FlowGeometries = { url = "https://github.com/jbphyswx/FlowGeometries.jl.git" }

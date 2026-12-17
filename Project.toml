@@ -26,11 +26,11 @@ NUFSHT = "e99b67a3-9706-455a-90e2-85b195a33206"
 OhMyThreads = "67456a42-1dca-4109-a031-0a68de7e3ad5"
 
 [sources]
-ComputationalBackends = {url = "https://github.com/jbphyswx/ComputationalBackends.jl.git"}
-FlowGeometries = {url = "https://github.com/jbphyswx/FlowGeometries.jl.git"}
-FlowTransformBindings = {url = "https://github.com/jbphyswx/FlowTransformBindings.jl.git"}
-NUFSHT = {url = "https://github.com/jbphyswx/NUFSHT.jl.git"}
-SpectralBackends = {url = "https://github.com/jbphyswx/SpectralBackends.jl.git"}
+ComputationalBackends = {rev = "main", url = "https://github.com/jbphyswx/ComputationalBackends.jl.git"}
+FlowGeometries = {rev = "main", url = "https://github.com/jbphyswx/FlowGeometries.jl.git"}
+FlowTransformBindings = {rev = "main", url = "https://github.com/jbphyswx/FlowTransformBindings.jl.git"}
+NUFSHT = {rev = "main", url = "https://github.com/jbphyswx/NUFSHT.jl.git"}
+SpectralBackends = {rev = "main", url = "https://github.com/jbphyswx/SpectralBackends.jl.git"}
 
 [extensions]
 HelmholtzDecompositionAbstractFFTsExt = ["AbstractFFTs"]

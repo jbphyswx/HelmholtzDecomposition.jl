@@ -208,8 +208,8 @@ FastSphericalHarmonics on its Fejér first-rule sphere, NUFSHT on any node set c
 
 `solver` names the transform, its library loaded by the caller; `AutoSolver()` takes the first of
 [`_spectral_candidates`](@ref) that applies under `execution`. A host `execution` sets the libraries'
-thread count. A `GPUBackend` moves `u` to its device and returns the parts there, which the periodic
-FFT and NUFSHT routes support; the scattered fit and FastSphericalHarmonics hold host state. `state` is
+thread count. A `GPUBackend` moves `u` to its device and returns the parts there; FastSphericalHarmonics,
+which transforms host memory alone, takes the field through a host buffer. `state` is
 the solver's [`prepare_spectral`](@ref) state for `grid`, reused across calls and released with
 [`close!`](@ref); without one, a state is built for the call and released on return. A fit stopped
 short of its tolerance returns with its convergence in `χ_solve`, and an exact transform reports `nothing`
@@ -296,7 +296,7 @@ function _resolve_spectral_solver(grid::FlowGeometries.Grids.AbstractGrid, solve
         "$(nameof(typeof(execution))). Load one that applies (an FFT library for the array for a " *
         "periodic uniform Cartesian grid, `NonuniformFFTs` or `FINUFFT` for scattered Cartesian " *
         "samples, `FastSphericalHarmonics` for a Fejér first-rule sphere, `NUFSHT` for an arbitrary " *
-        "covering sphere, the last three on a host backend), or call `helmholtz_decompose`."))
+        "covering sphere), or call `helmholtz_decompose`."))
     has_spectral_route(s) || throw(ArgumentError(
         "$(nameof(typeof(s))) has no spectral decomposition route; pass it to `helmholtz_decompose`, " *
         "or name one of CartesianSpectralSolver, CartesianNUFFTSolver, SphericalSpectralSolver, " *

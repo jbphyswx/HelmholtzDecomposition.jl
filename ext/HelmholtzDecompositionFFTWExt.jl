@@ -22,11 +22,6 @@ HD.supports_boundary(::HD.CartesianBoundedSolver, ::HD.CornerDirichlet) = true
 HD.requires_full_domain(::HD.CartesianBoundedSolver) = true
 HD.requires_uniform_axes(::HD.CartesianBoundedSolver) = true
 
-HD._backend_message(::HD.CartesianBoundedSolver, backend) =
-    "CartesianBoundedSolver plans FFTW's real-to-real transforms, which run on the host, and cannot " *
-    "run under $(nameof(typeof(backend))). `CartesianRealTransformSolver()` takes the same grids " *
-    "through any FFT library for the device's arrays, and `CGSolver()` any grid."
-
 # The forward transform kind along direction `d`, chosen per direction so one plan serves a mix: a
 # channel is `R2HC` along its periodic direction and a cosine or sine transform across it.
 @inline _forward_kind(::FG.Operators.Neumann, periodic::Bool, ::Int) = periodic ? FFTW.R2HC : FFTW.REDFT10
@@ -84,7 +79,8 @@ end
 
 The reusable half of a bounded solve: the two `r2r` plans, the symbol's per-axis factors, and the
 scratch they transform through. All of it depends on the grid and the boundary condition only, so
-it is built once per [`HelmholtzPlan`](@ref) across the `(P+1)·B` solves.
+it is built once per [`HelmholtzPlan`](@ref) across the `(P+1)·B` solves. FFTW transforms host memory,
+so the scratch is a host array under every backend, a device right-hand side copied into it.
 
 Plan-owning, so it gets an explicit one-line `show`: the default prints the FFTW plan's internals,
 which can segfault.
@@ -101,16 +97,15 @@ Base.show(io::IO, s::BoundedState{T}) where {T} =
     print(io, "BoundedState{", T, "}(", join(size(s.scratch), "×"), ")")
 
 function HD.prepare_solver(
-    solver::HD.CartesianBoundedSolver,
+    ::HD.CartesianBoundedSolver,
     grid::FG.Grids.StructuredGrid{T,<:FG.Geometry.AbstractCartesianGeometry,N},
     boundary::FG.Operators.AbstractBoundaryCondition;
     execution = CB.SerialBackend(), shared = nothing,
 ) where {T,N}
-    HD._require_backend(solver, execution, grid)
     dims = size(grid)
     h = ntuple(d -> abs(FG.Grids.spacing(grid, d)), Val(N))
     per = ntuple(d -> FG.Grids.isperiodic(grid, d), Val(N))
-    scratch = HD._zeros(execution, T, dims)
+    scratch = zeros(T, dims)
     kinds = ntuple(d -> _forward_kind(boundary, per[d], d), Val(N))
     fwd = FFTW.plan_r2r!(scratch, kinds; HD._plan_kwargs(scratch, execution)...)
     inv = FFTW.plan_r2r!(scratch, map(_inverse_kind, kinds); HD._plan_kwargs(scratch, execution)...)
@@ -136,7 +131,8 @@ function HD.solve_poisson!(
     λ = HD.lazy_axis_sum(state.λ)
     state.scratch .= ifelse.(iszero.(λ), zero(T), state.scratch ./ λ)
     state.inverse * state.scratch
-    @. Φ = state.scratch * state.norm
+    state.scratch .*= state.norm
+    copyto!(Φ, state.scratch)
     return nothing
 end
 

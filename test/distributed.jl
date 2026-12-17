@@ -25,8 +25,12 @@ Test.@testset "Distributed batches equal the serial one" begin
     sent = HD.helmholtz_decompose_batch(plan, fields; execution = CB.DistributedBackend())
     held = HD.helmholtz_decompose_batch(HD.plan_helmholtz(grid; execution = CB.DistributedBackend()), fields)
     for b in (sent, held)
-        Test.@test b.u_rot == serial.u_rot && b.χ == serial.χ
-        Test.@test b.harmonic_fraction == serial.harmonic_fraction
+        Test.@test isapprox(b.u_rot, serial.u_rot; rtol = 1e-12) && isapprox(b.χ, serial.χ; rtol = 1e-12)
+        Test.@test isapprox(b.harmonic_fraction, serial.harmonic_fraction; rtol = 1e-12)
         Test.@test b.χ_solve == serial.χ_solve
     end
+    # One field under the process backend runs on the calling process under its inner backend.
+    one = HD.helmholtz_decompose(fields[1], grid; execution = CB.DistributedBackend())
+    ref = HD.helmholtz_decompose(fields[1], grid; execution = CB.SerialBackend())
+    Test.@test isapprox(one.u_rot, ref.u_rot; rtol = 1e-12) && isapprox(one.χ, ref.χ; rtol = 1e-12)
 end

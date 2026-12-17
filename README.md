@@ -153,8 +153,9 @@ with KernelAbstractions and AbstractFFTs loaded, `AutoSolver` takes the FFT solv
 through the AbstractFFTs implementation of the device's array package (CUDA's CUFFT for a `CuArray`); a
 device whose arrays have none names `CGSolver()`. NUFSHT runs on the device it is given, as
 `helmholtz_decompose_spectral`'s route on any covering sphere and as a named preconditioner, where a
-NUFFT library takes the device's arrays; FastSphericalHarmonics, FFTW's real-to-real transforms and the
-scattered fit hold host state and run on host backends. The device path is checked
+NUFFT library takes the device's arrays, and so does the scattered fit; FastSphericalHarmonics and FFTW's
+real-to-real transforms transform host memory, so under a `GPUBackend` they take the device field through
+a host buffer and return the result on the device. The device path is checked
 against the host on `KernelAbstractions.CPU()` and on JLArrays in the test suite; `gpu/runtests.jl`
 runs the staggered decomposition and the periodic spectral route on CUDA hardware.
 

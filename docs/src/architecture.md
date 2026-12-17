@@ -85,8 +85,10 @@ a workspace of its own releases it before returning.
   AbstractFFTs loaded, `AutoSolver` takes the Cartesian FFT solvers, which transform through the
   AbstractFFTs implementation of the device's array package (CUFFT for a `CuArray`); a device whose
   arrays have none names `CGSolver()`. NUFSHT's plans are built on the device when it is named or is the
-  spectral route of a covering sphere. FastSphericalHarmonics, FFTW's real-to-real transforms and the
-  scattered fit hold host state.
+  spectral route of a covering sphere. The scattered fit runs on the device over the NUFFT library's
+  device plans (cuFINUFFT, NonuniformFFTs). FastSphericalHarmonics and FFTW's real-to-real transforms
+  transform host memory alone: under a `GPUBackend` they take the device field through a host buffer and
+  return the result on the device.
 
 ## Solver selection
 
